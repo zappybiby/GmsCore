@@ -6,31 +6,24 @@
 package org.microg.gms.cast;
 
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.os.Messenger;
-
 import androidx.mediarouter.media.MediaRouteProviderService;
-
 import com.google.android.gms.cast.media.CastMediaRouteProviderService;
-
-import org.junit.Test;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.Before;
+import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowBinder;
 import org.robolectric.shadows.ShadowPackageManager;
-
-import java.util.ArrayList;
-import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.robolectric.Shadows.shadowOf;
@@ -45,19 +38,17 @@ public class CastProviderRegistrationTest {
     public void setUp() {
         CastMediaRouteProviderService service = Robolectric.buildService(CastMediaRouteProviderService.class).create().get();
         pm = shadowOf(service.getPackageManager());
-        installClient(pm, "app.morphe.android.youtube", 10001, service.getPackageName());
-        installClient(pm, "com.google.android.videos", 10002, null);
+        pm.setNameForUid(10001, "org.example.castclient");
+        pm.setNameForUid(10002, "com.google.android.videos");
         provider = new Messenger(service.onBind(new Intent(MediaRouteProviderService.SERVICE_INTERFACE)));
     }
 
     @Test
-    public void onlyTheClientThatTargetsMicroGRegistersWhenBothProvidersAreAvailable() throws Exception {
+    public void onlyGoogleTvIsRejectedWhenPlayServicesProvidesCast() throws Exception {
         ResolveInfo googleCast = new ResolveInfo();
         googleCast.serviceInfo = new ServiceInfo();
         googleCast.serviceInfo.packageName = "com.google.android.gms";
         googleCast.serviceInfo.name = "com.google.android.gms.cast.media.CastMediaRoute2ProviderService_Persistent";
-        googleCast.serviceInfo.applicationInfo = new ApplicationInfo();
-        googleCast.serviceInfo.applicationInfo.packageName = googleCast.serviceInfo.packageName;
         pm.addResolveInfoForIntent(new Intent(MediaRouteProviderService.SERVICE_INTERFACE)
                 .setPackage(googleCast.serviceInfo.packageName), googleCast);
         assertEquals(2, register(provider, 10001)); // SERVICE_MSG_REGISTERED
@@ -65,22 +56,8 @@ public class CastProviderRegistrationTest {
     }
 
     @Test
-    public void stockClientRegistersWhenMicroGIsTheOnlyProvider() throws Exception {
+    public void googleTvRegistersWhenMicroGIsTheOnlyProvider() throws Exception {
         assertEquals(2, register(provider, 10002));
-    }
-
-    private static void installClient(ShadowPackageManager pm, String name, int uid, String microG) {
-        PackageInfo info = new PackageInfo();
-        info.packageName = name;
-        info.applicationInfo = new ApplicationInfo();
-        info.applicationInfo.packageName = name;
-        info.applicationInfo.uid = uid;
-        if (microG != null) {
-            info.applicationInfo.metaData = new Bundle();
-            info.applicationInfo.metaData.putString("app.revanced.MICROG_PACKAGE_NAME", microG);
-        }
-        pm.installPackage(info);
-        pm.setPackagesForUid(uid, name);
     }
 
     private static int register(Messenger provider, int uid) throws Exception {
