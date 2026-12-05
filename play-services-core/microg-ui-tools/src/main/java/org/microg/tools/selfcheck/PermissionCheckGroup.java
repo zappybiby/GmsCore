@@ -19,20 +19,22 @@ package org.microg.tools.selfcheck;
 import android.annotation.TargetApi;
 import android.content.Context;
 import android.content.pm.PackageManager;
-import android.content.pm.PermissionGroupInfo;
 import android.content.pm.PermissionInfo;
+import android.os.Build;
 import android.util.Log;
-
-import androidx.fragment.app.Fragment;
 
 import org.microg.tools.ui.R;
 
+import static android.Manifest.permission.ACCESS_BACKGROUND_LOCATION;
+import static android.Manifest.permission.ACCESS_COARSE_LOCATION;
+import static android.Manifest.permission.ACCESS_FINE_LOCATION;
 import static android.os.Build.VERSION_CODES.M;
 import static org.microg.tools.selfcheck.SelfCheckGroup.Result.Advisory;
 import static org.microg.tools.selfcheck.SelfCheckGroup.Result.Positive;
 
 @TargetApi(M)
 public class PermissionCheckGroup implements SelfCheckGroup {
+    public static final int REQUEST_PERMISSION = 1;
     private static final String TAG = "SelfCheckPerms";
 
     private String[] permissions;
@@ -60,10 +62,17 @@ public class PermissionCheckGroup implements SelfCheckGroup {
         try {
             PermissionInfo info = pm.getPermissionInfo(permission, 0);
             CharSequence permLabel = info.loadLabel(pm);
+            boolean needsForeground = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    && ACCESS_BACKGROUND_LOCATION.equals(permission)
+                    && context.checkSelfPermission(ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED
+                    && context.checkSelfPermission(ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED;
             collector.addResult(context.getString(R.string.self_check_name_permission, permLabel),
                     context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED ? Positive : Advisory,
-                    context.getString(R.string.self_check_resolution_permission),
-                    fragment -> fragment.requestPermissions(new String[]{permission}, 0));
+                    context.getString(needsForeground ? R.string.self_check_resolution_foreground_location
+                            : R.string.self_check_resolution_permission),
+                    fragment -> fragment.requestPermissions(needsForeground
+                            ? new String[]{ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION}
+                            : new String[]{permission}, REQUEST_PERMISSION));
         } catch (PackageManager.NameNotFoundException e) {
             Log.w(TAG, e);
         }

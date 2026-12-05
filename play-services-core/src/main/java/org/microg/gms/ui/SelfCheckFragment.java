@@ -30,6 +30,8 @@ import androidx.annotation.NonNull;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.fragment.app.Fragment;
 
+import com.google.android.material.snackbar.Snackbar;
+
 import org.microg.gms.common.Constants;
 import org.microg.tools.selfcheck.InstalledPackagesChecks;
 import org.microg.tools.selfcheck.InstalledPatcherChecks;
@@ -173,6 +175,16 @@ public class SelfCheckFragment extends AbstractSelfCheckFragment {
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         reset(LayoutInflater.from(getContext()));
+        if (requestCode != PermissionCheckGroup.REQUEST_PERMISSION || permissions.length == 0
+                || grantResults.length != permissions.length || getView() == null) return;
+        for (int i = 0; i < permissions.length; i++) {
+            if (grantResults[i] == PackageManager.PERMISSION_GRANTED || shouldShowRequestPermissionRationale(permissions[i])) return;
+        }
+        Snackbar.make(requireView(), org.microg.tools.ui.R.string.self_check_permission_settings_hint, Snackbar.LENGTH_LONG)
+                .setAction(com.google.android.gms.R.string.update_notification_permission_open_settings, v ->
+                        launchIntent(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", requireContext().getPackageName(), null))))
+                .show();
     }
 
     @Override
