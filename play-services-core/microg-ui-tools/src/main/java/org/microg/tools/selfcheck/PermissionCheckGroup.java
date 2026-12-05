@@ -35,6 +35,7 @@ import static org.microg.tools.selfcheck.SelfCheckGroup.Result.Positive;
 @TargetApi(M)
 public class PermissionCheckGroup implements SelfCheckGroup {
     public static final int REQUEST_PERMISSION = 1;
+    public static final int REQUEST_PRECISE_UPGRADE = 2;
     private static final String TAG = "SelfCheckPerms";
 
     private String[] permissions;
@@ -62,17 +63,20 @@ public class PermissionCheckGroup implements SelfCheckGroup {
         try {
             PermissionInfo info = pm.getPermissionInfo(permission, 0);
             CharSequence permLabel = info.loadLabel(pm);
+            boolean hasCoarse = context.checkSelfPermission(ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
             boolean needsForeground = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     && ACCESS_BACKGROUND_LOCATION.equals(permission)
-                    && context.checkSelfPermission(ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED
+                    && !hasCoarse
                     && context.checkSelfPermission(ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED;
+            boolean requestsPrecise = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ACCESS_FINE_LOCATION.equals(permission);
+            String[] requested = needsForeground || requestsPrecise
+                    ? new String[]{ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION} : new String[]{permission};
+            int requestCode = requestsPrecise && hasCoarse ? REQUEST_PRECISE_UPGRADE : REQUEST_PERMISSION;
             collector.addResult(context.getString(R.string.self_check_name_permission, permLabel),
                     context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED ? Positive : Advisory,
                     context.getString(needsForeground ? R.string.self_check_resolution_foreground_location
                             : R.string.self_check_resolution_permission),
-                    fragment -> fragment.requestPermissions(needsForeground
-                            ? new String[]{ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION}
-                            : new String[]{permission}, REQUEST_PERMISSION));
+                    fragment -> fragment.requestPermissions(requested, requestCode));
         } catch (PackageManager.NameNotFoundException e) {
             Log.w(TAG, e);
         }

@@ -175,9 +175,11 @@ public class SelfCheckFragment extends AbstractSelfCheckFragment {
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         reset(LayoutInflater.from(getContext()));
-        if (requestCode != PermissionCheckGroup.REQUEST_PERMISSION || permissions.length == 0
+        boolean preciseUpgrade = requestCode == PermissionCheckGroup.REQUEST_PRECISE_UPGRADE;
+        if ((!preciseUpgrade && requestCode != PermissionCheckGroup.REQUEST_PERMISSION) || permissions.length == 0
                 || grantResults.length != permissions.length || getView() == null) return;
         for (int i = 0; i < permissions.length; i++) {
+            if (preciseUpgrade && !ACCESS_FINE_LOCATION.equals(permissions[i])) continue;
             if (grantResults[i] == PackageManager.PERMISSION_GRANTED || shouldShowRequestPermissionRationale(permissions[i])) return;
         }
         Snackbar.make(requireView(), org.microg.tools.ui.R.string.self_check_permission_settings_hint, Snackbar.LENGTH_LONG)
