@@ -186,7 +186,7 @@ public class SelfCheckFragment extends AbstractSelfCheckFragment {
             if (grantResults[i] == PackageManager.PERMISSION_GRANTED || shouldShowRequestPermissionRationale(permissions[i])) return;
         }
         Snackbar.make(requireView(), org.microg.tools.ui.R.string.self_check_permission_settings_hint, Snackbar.LENGTH_LONG)
-                .setAction(com.google.android.gms.R.string.update_notification_permission_open_settings, v ->
+                .setAction(org.microg.tools.ui.R.string.self_check_permission_open_settings, v ->
                         launchIntent(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 Uri.fromParts("package", requireContext().getPackageName(), null))))
                 .show();

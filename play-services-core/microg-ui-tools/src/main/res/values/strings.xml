@@ -35,6 +35,7 @@
     <!-- // RE changes start -->
     <string name="self_check_resolution_foreground_location">Tap to allow location while using the app, then tap again for background access.</string>
     <string name="self_check_permission_settings_hint">You can manage this permission in app settings.</string>
+    <string name="self_check_permission_open_settings">Open settings</string>
     <!-- // RE changes end -->
 
     <string name="about_root_title">microG UI Demo</string>
