@@ -30,6 +30,10 @@ import androidx.annotation.NonNull;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.fragment.app.Fragment;
 
+// RE changes start
+import com.google.android.material.snackbar.Snackbar;
+// RE changes end
+
 import org.microg.gms.common.Constants;
 import org.microg.tools.selfcheck.InstalledPackagesChecks;
 import org.microg.tools.selfcheck.InstalledPatcherChecks;
@@ -173,6 +177,20 @@ public class SelfCheckFragment extends AbstractSelfCheckFragment {
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         reset(LayoutInflater.from(getContext()));
+        // RE changes start
+        boolean preciseUpgrade = requestCode == PermissionCheckGroup.REQUEST_PRECISE_UPGRADE;
+        if ((!preciseUpgrade && requestCode != PermissionCheckGroup.REQUEST_PERMISSION) || permissions.length == 0
+                || grantResults.length != permissions.length || getView() == null) return;
+        for (int i = 0; i < permissions.length; i++) {
+            if (preciseUpgrade && !ACCESS_FINE_LOCATION.equals(permissions[i])) continue;
+            if (grantResults[i] == PackageManager.PERMISSION_GRANTED || shouldShowRequestPermissionRationale(permissions[i])) return;
+        }
+        Snackbar.make(requireView(), org.microg.tools.ui.R.string.self_check_permission_settings_hint, Snackbar.LENGTH_LONG)
+                .setAction(org.microg.tools.ui.R.string.self_check_permission_open_settings, v ->
+                        launchIntent(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", requireContext().getPackageName(), null))))
+                .show();
+        // RE changes end
     }
 
     @Override

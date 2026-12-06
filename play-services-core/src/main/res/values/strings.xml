@@ -303,6 +303,9 @@ Please set up a password, PIN, or pattern lock screen."</string>
     <string name="update_notification_permission_allow">Allow</string>
     <string name="update_notification_permission_not_now">Not now</string>
     <string name="update_notification_permission_open_settings">Open settings</string>
+    <!-- // RE changes start -->
+    <item type="string" name="self_check_permission_open_settings">@string/update_notification_permission_open_settings</item>
+    <!-- // RE changes end -->
 
     <string name="gcm_app_error_unregistering" translatable="false">Error unregistering</string>
     <string name="gcm_app_not_installed_anymore" translatable="false">No longer installed</string>
