@@ -20,22 +20,28 @@ import android.annotation.TargetApi;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.pm.PermissionInfo;
+// RE changes start
 import android.os.Build;
+// RE changes end
 import android.util.Log;
 
 import org.microg.tools.ui.R;
 
+// RE changes start
 import static android.Manifest.permission.ACCESS_BACKGROUND_LOCATION;
 import static android.Manifest.permission.ACCESS_COARSE_LOCATION;
 import static android.Manifest.permission.ACCESS_FINE_LOCATION;
+// RE changes end
 import static android.os.Build.VERSION_CODES.M;
 import static org.microg.tools.selfcheck.SelfCheckGroup.Result.Advisory;
 import static org.microg.tools.selfcheck.SelfCheckGroup.Result.Positive;
 
 @TargetApi(M)
 public class PermissionCheckGroup implements SelfCheckGroup {
+    // RE changes start
     public static final int REQUEST_PERMISSION = 1;
     public static final int REQUEST_PRECISE_UPGRADE = 2;
+    // RE changes end
     private static final String TAG = "SelfCheckPerms";
 
     private String[] permissions;
@@ -63,6 +69,7 @@ public class PermissionCheckGroup implements SelfCheckGroup {
         try {
             PermissionInfo info = pm.getPermissionInfo(permission, 0);
             CharSequence permLabel = info.loadLabel(pm);
+            // RE changes start
             boolean hasCoarse = context.checkSelfPermission(ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
             boolean needsForeground = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     && ACCESS_BACKGROUND_LOCATION.equals(permission)
@@ -77,6 +84,7 @@ public class PermissionCheckGroup implements SelfCheckGroup {
                     context.getString(needsForeground ? R.string.self_check_resolution_foreground_location
                             : R.string.self_check_resolution_permission),
                     fragment -> fragment.requestPermissions(requested, requestCode));
+            // RE changes end
         } catch (PackageManager.NameNotFoundException e) {
             Log.w(TAG, e);
         }
