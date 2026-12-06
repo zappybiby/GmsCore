@@ -33,10 +33,7 @@ internal class PhenotypeResourceReader(context: Context) {
             require(configPackage.isNotEmpty()) { "Empty configuration package" }
             if (!autoSubpackage) return configPackage
             require('#' !in configPackage) { "Auto-subpackage requires a configuration package without '#'" }
-            // RE changes start
-            val targetAndroidPackage = resolveTargetGooglePackage(androidPackage)
-            // RE changes end
-            return "$configPackage#$targetAndroidPackage"
+            return "$configPackage#$androidPackage"
         }
     }
 

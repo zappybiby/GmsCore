@@ -103,9 +103,6 @@ internal object PhenotypeRegistrar {
             database.resolvePackageName(requireNotNull(it.configPackage), packageName)
         }
         unregisterStaleResources(database, packageName, currentPackages)
-        if (targetPackage != packageName) {
-            unregisterStaleResources(database, targetPackage, currentPackages)
-        }
         return reason
     }
 

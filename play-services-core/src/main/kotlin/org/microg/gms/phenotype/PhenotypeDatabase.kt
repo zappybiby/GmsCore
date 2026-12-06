@@ -392,7 +392,7 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
         if (ownsTransaction) db.beginTransaction()
         try {
             val packageName = resolvePackageName(originalName, androidPackageName)
-            if (packageName != originalName) {
+            if (packageName != originalName && getAndroidPackageName(originalName) == androidPackageName) {
                 if (deletePackageRows(db, originalName) > 0) db.delete(TABLE_REQUEST_TAGS, null, null)
             }
             var exists = false
@@ -420,7 +420,16 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
             ).use { cursor ->
                 if (cursor.moveToFirst()) {
                     exists = true
-                    if (cursor.getString(0) != androidPackageName) {
+                    val oldOwner = cursor.getString(0)
+                    val ownerChanged = oldOwner != androidPackageName
+                    // Earlier versions stored the Google package as the local owner for renamed apps.
+                    if (ownerChanged && oldOwner != resolveTargetGooglePackage(androidPackageName)) {
+                        if (source == RegistrationSource.RESOURCE.value &&
+                            resolveTargetGooglePackage(oldOwner) == androidPackageName
+                        ) {
+                            if (ownsTransaction) db.setTransactionSuccessful()
+                            return FetchReason.UNSPECIFIED
+                        }
                         throw PhenotypeException(
                             PhenotypeStatusCode.REGISTRATION_CONFLICT,
                             "Configuration package is registered with a different Android package"
@@ -433,7 +442,7 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
                     }
                     runtimeProperties = if (cursor.isNull(9)) null else cursor.getBlob(9)
                     oldResource = if (cursor.isNull(10)) null else cursor.getBlob(10)
-                    fastPath = source == RegistrationSource.RESOURCE.value &&
+                    fastPath = !ownerChanged && source == RegistrationSource.RESOURCE.value &&
                             oldClientDeclaration.contentEquals(registration.copy(configPackage = packageName).encode())
                     if (fastPath) {
                         val oldInfo = if (cursor.isNull(6)) null else cursor.getBlob(6)
@@ -447,11 +456,11 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
                     } else {
                         val sameVersion = cursor.getLong(1) == version
                         val sameParams = normalizedParams.contentEquals(if (cursor.isNull(2)) null else cursor.getBlob(2))
-                        changed = !sameVersion || !sameParams || !oldDynamic.contentEquals(dynamicParams) ||
+                        changed = ownerChanged || !sameVersion || !sameParams || !oldDynamic.contentEquals(dynamicParams) ||
                                 (cursor.getInt(4) != 0) != weak || (baselineCl != null && baselineCl != cursor.getLong(5)) ||
                                 !heterodyne.contentEquals(if (cursor.isNull(6)) null else cursor.getBlob(6)) ||
                                 !clientDeclaration.contentEquals(oldClientDeclaration)
-                        if (user != null || cursor.isNull(7) || cursor.getInt(7) != 0) {
+                        if (!ownerChanged && (user != null || cursor.isNull(7) || cursor.getInt(7) != 0)) {
                             eligible = true
                             versionMatch = sameVersion
                             paramsMatch = sameParams
@@ -660,9 +669,10 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
         if (packageName.isEmpty() || packageName == "all" || caller == "com.google.android.apps.mobileutilities") return packageName
         // RE changes start
         val namespace = packageName.substringBefore('#')
-        val targetCaller = resolveTargetGooglePackage(caller)
+        val targetCaller = resolveTargetGooglePackage(caller, storageContext)
         if ('#' in packageName) {
-            val owner = resolveTargetGooglePackage(packageName.substringAfter('#', targetCaller))
+            val suffix = packageName.substringAfter('#')
+            val owner = if (suffix == caller) targetCaller else resolveTargetGooglePackage(suffix)
             return "$namespace#$owner"
         }
         val metadata = configurationMetadata(namespace) ?: return packageName
@@ -824,7 +834,7 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
                                 packageName = name, version = row.getLong(1),
                                 baselineCl = row.getLong(5),
                                 // RE changes start
-                                androidPackageName = resolveTargetGooglePackage(row.getString(2))
+                                androidPackageName = resolveTargetGooglePackage(row.getString(2), storageContext)
                                 // RE changes end
                             ),
                             if (runtime != null) params else dynamic ?: params, heterodyne, runtime
@@ -893,7 +903,11 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
                 while (cursor.moveToNext()) {
                     try {
                         val decoded = AppWideProperties.ADAPTER.decode(cursor.getBlob(1))
-                        properties[cursor.getString(0)] = AppWideProperties(decoded.properties ?: ByteString.EMPTY)
+                        val owner = cursor.getString(0)
+                        val googlePackage = resolveTargetGooglePackage(owner, storageContext)
+                        if (owner != googlePackage || googlePackage !in properties) {
+                            properties[googlePackage] = AppWideProperties(decoded.properties ?: ByteString.EMPTY)
+                        }
                     } catch (_: java.io.IOException) {
                         Log.w(PHENOTYPE_LOG_TAG, "Ignoring malformed application-wide properties")
                     }
@@ -1115,7 +1129,8 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
         val success = try {
             db.beginTransaction()
             try {
-                val owner = androidPackageName ?: getAndroidPackageName(packageName)
+                val owner = getAndroidPackageName(packageName)
+                if (owner != null && androidPackageName != null && owner != androidPackageName) return false
                 var deleted = deletePackageRows(db, packageName)
                 if (owner != null && getConfigPackageNamesByAndroidPackage(owner).isEmpty()) {
                     sharedStorage = getStorageInfo(owner)
@@ -2340,9 +2355,9 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
         var failureCount = 0
         var firstFailure: Exception? = null
         for ((packageName, user) in requested) {
-            val storageInfo = storageInfos[packageName] ?: continue
+            val (owner, storageInfo) = storageInfos[packageName] ?: continue
             try {
-                published.add(publishSharedConfiguration(context, packageName, user, serverTimestamp, storageInfo))
+                published.add(publishSharedConfiguration(context, packageName, owner, user, serverTimestamp, storageInfo))
             } catch (e: Exception) {
                 failureCount++
                 if (firstFailure == null) firstFailure = e
@@ -2393,6 +2408,7 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
     private fun publishSharedConfiguration(
         context: Context,
         packageName: String,
+        owner: String,
         user: String,
         serverTimestamp: Long,
         storageInfo: StorageInfo
@@ -2429,12 +2445,12 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
             metadata,
             FlagsContentCodec.fromLegacyFlags(flags)
         )
-        return PhenotypeSharedStorage.write(targetContext, secret, packageName, user, payload)
+        return PhenotypeSharedStorage.write(targetContext, secret, context.clientConfigurationName(packageName, owner), user, payload)
     }
 
-    private fun sharedStorageInfos(): Map<String, StorageInfo> = readableDatabase.rawQuery(
+    private fun sharedStorageInfos(): Map<String, Pair<String, StorageInfo>> = readableDatabase.rawQuery(
         """
-        SELECT packages.$COL_PACKAGE_NAME, storage.$COL_SECRET, storage.$COL_DEVICE_ENCRYPTED_SECRET
+        SELECT packages.$COL_PACKAGE_NAME, storage.$COL_ANDROID_PACKAGE_NAME, storage.$COL_SECRET, storage.$COL_DEVICE_ENCRYPTED_SECRET
         FROM $TABLE_PACKAGES packages
         INNER JOIN $TABLE_STORAGE_INFOS storage
             ON storage.$COL_ANDROID_PACKAGE_NAME = packages.$COL_ANDROID_PACKAGE_NAME
@@ -2442,7 +2458,9 @@ internal class PhenotypeDatabase(private val storageContext: Context) : SQLiteOp
     """.trimIndent(), null
     ).use { cursor ->
         buildMap {
-            while (cursor.moveToNext()) put(cursor.getString(0), StorageInfo(cursor.getBlob(1), cursor.getBlob(2)))
+            while (cursor.moveToNext()) {
+                put(cursor.getString(0), cursor.getString(1) to StorageInfo(cursor.getBlob(2), cursor.getBlob(3)))
+            }
         }
     }
 

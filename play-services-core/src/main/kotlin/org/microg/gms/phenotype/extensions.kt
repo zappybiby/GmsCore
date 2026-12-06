@@ -77,15 +77,7 @@ internal class PhenotypeException(
 
 internal fun Context.verifyPhenotypeCaller(callingPackage: String?) {
     if (Binder.getCallingUid() != Process.myUid()) {
-        val uidPackages = packageManager.getPackagesForUid(Binder.getCallingUid()).orEmpty()
-        // RE changes start
-        if (uidPackages.any { isModdedGooglePackage(it) }) return
-        if (callingPackage != null && isModdedGooglePackage(callingPackage)) return
-        if (callingPackage != null && uidPackages.any {
-            resolveTargetGooglePackage(it, this) == resolveTargetGooglePackage(callingPackage, this)
-        }) return
-        // RE changes end
-        PackageUtils.getAndCheckCallingPackage(this, callingPackage)
+        PackageUtils.getAndCheckCallingPackageWithoutSpoofing(this, callingPackage)
     }
 }
 
@@ -146,6 +138,13 @@ internal fun resolveTargetGooglePackage(packageName: String, context: Context? =
     }
     return packageName
 }
+
+internal fun Context.clientConfigurationName(name: String, owner: String): String {
+    val suffix = name.substringAfter('#', "")
+    return if (suffix.isNotEmpty() && suffix != owner && suffix == resolveTargetGooglePackage(owner, this)) {
+        "${name.substringBefore('#')}#$owner"
+    } else name
+}
 // RE changes end
 
 internal fun Context.assertPhenotypeNamespaceAccess(
@@ -161,6 +160,7 @@ internal fun Context.assertPhenotypeNamespaceAccess(
     if (callingPackage != null && isModdedGooglePackage(callingPackage)) return
     if (packageName.isNullOrEmpty()) return
     val targetCaller = resolveTargetGooglePackage(callingPackage.orEmpty(), this)
+    if (isModdedGooglePackage(targetCaller)) return
     val targetPkg = resolveTargetGooglePackage(packageName, this)
     if (targetCaller.isNotEmpty() && (
         targetCaller == targetPkg ||
@@ -303,7 +303,7 @@ internal fun Context.getPhenotypeStorageInfo(
     if (callingPackage.isNullOrEmpty()) {
         throw PhenotypeException(PhenotypeStatusCode.INVALID_ARGUMENT, "No calling package")
     }
-    if (callingPackage == "com.android.vending") {
+    if (resolveTargetGooglePackage(callingPackage, this) == "com.android.vending") {
         throw PhenotypeException(
             PhenotypeStatusCode.STORAGE_INFO_UNSUPPORTED,
             "Storage info not created for Play Store."

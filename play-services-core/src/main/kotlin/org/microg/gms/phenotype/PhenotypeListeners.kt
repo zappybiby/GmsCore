@@ -42,9 +42,10 @@ internal object PhenotypeListeners {
         val byApplication = configPackages.mapNotNull { name -> androidPackages[name]?.let { it to name } }
             .groupBy({ it.first }, { it.second })
         for ((application, packages) in byApplication) {
+            val clientPackages = packages.map { context.clientConfigurationName(it, application) }
             val recipients = synchronized(entries) { entries.filterKeys { it.first == application }.toList() }
             if (recipients.isNotEmpty()) {
-                val payload = FlagUpdate(packages.sorted()).encode()
+                val payload = FlagUpdate(clientPackages.sorted()).encode()
                 for ((key, entry) in recipients) {
                     try {
                         entry.listener.onFlagUpdate(payload)
@@ -56,7 +57,7 @@ internal object PhenotypeListeners {
             }
             // RE changes start
             try {
-                for (pkg in packages) {
+                for (pkg in clientPackages) {
                     context.sendBroadcast(
                         android.content.Intent("com.google.android.gms.phenotype.UPDATE")
                             .setPackage(application)
