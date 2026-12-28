@@ -44,6 +44,12 @@ import com.google.android.gms.auth.HasCapabilitiesRequest;
 import com.google.android.gms.auth.TokenData;
 import com.google.android.gms.common.api.Scope;
 
+import org.microg.gms.accountaction.AccountNotificationKt;
+import org.microg.gms.accountaction.ErrorResolverKt;
+import org.microg.gms.accountaction.PendingSupervision;
+import org.microg.gms.accountaction.SupervisionActivity;
+import org.microg.gms.accountaction.SupervisionRequiredException;
+import org.microg.gms.accountaction.SupervisionTokenProvider;
 import org.microg.gms.auth.capabilities.HasCapabilitiesHandler;
 import org.microg.gms.common.GooglePackagePermission;
 import org.microg.gms.common.PackageUtils;
@@ -105,6 +111,14 @@ public class AuthManagerServiceImpl extends IAuthManagerService.Stub {
         return res;
     }
 
+    private void putToken(Bundle result, String token, long expiry, String scope, String grantedScopes) {
+        Bundle details = new Bundle();
+        details.putParcelable("TokenData", new TokenData(token, expiry, scope.startsWith("oauth2:"), getScopes(grantedScopes != null ? grantedScopes : scope)));
+        result.putString(KEY_AUTHTOKEN, token);
+        result.putBundle("tokenDetails", details);
+        result.putString(KEY_ERROR, "OK");
+    }
+
     private static CharSequence getPackageLabel(String packageName, PackageManager pm) {
         try {
             return pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0));
@@ -121,14 +135,28 @@ public class AuthManagerServiceImpl extends IAuthManagerService.Stub {
     @Override
     public Bundle getTokenWithAccount(Account account, String scope, Bundle extras) {
         String packageName = extras.getString(KEY_ANDROID_PACKAGE_NAME);
-        if (packageName == null || packageName.isEmpty())
-            packageName = extras.getString(KEY_CLIENT_PACKAGE_NAME);
+        String client = extras.getString(KEY_CLIENT_PACKAGE_NAME);
+        // KidsAccountUtils names GmsCore for bootstrap and account checks. Always authenticate the actual client.
+        boolean indirect = (SupervisionTokenProvider.BOOTSTRAP.equals(scope) || SupervisionTokenProvider.ACCOUNT_CHECK.equals(scope))
+                && context.getPackageName().equals(packageName)
+                && SupervisionActivity.SUPERVISION_PACKAGE.equals(client)
+                && extras.getInt(KEY_CALLER_UID) == getCallingUid()
+                && extras.getInt(KEY_DELEGATION_TYPE) == 0;
+        if (indirect || packageName == null || packageName.isEmpty()) packageName = client;
         packageName = PackageUtils.getAndCheckCallingPackage(context, packageName, extras.getInt(KEY_CALLER_UID, 0), extras.getInt(KEY_CALLER_PID, 0));
+        boolean supervision = SupervisionActivity.SUPERVISION_PACKAGE.equals(client)
+                && SupervisionTokenProvider.isSetupScope(scope)
+                && extras.getInt(KEY_DELEGATION_TYPE) == 0;
+        if (supervision && (!SupervisionActivity.SUPERVISION_PACKAGE.equals(packageName)
+                || !SupervisionActivity.isSupervisorUid(context, getCallingUid())
+                || !SupervisionActivity.isSupervisor(context, packageName))) {
+            throw new SecurityException("Invalid supervision client");
+        }
         boolean notify = extras.getBoolean(KEY_HANDLE_NOTIFICATION, false);
 
         scope = Objects.equals(AuthConstants.SCOPE_OAUTH2, scope) ? AuthConstants.SCOPE_EM_OP_PRO : scope;
 
-        if (!AuthConstants.SCOPE_GET_ACCOUNT_ID.equals(scope))
+        if (!supervision && !AuthConstants.SCOPE_GET_ACCOUNT_ID.equals(scope))
             Log.d(TAG, "getToken: account:" + account.name + " scope:" + scope + " extras:" + extras + ", notify: " + notify);
 
         scope = Objects.equals(AuthConstants.SCOPE_OAUTH2, scope) ? AuthConstants.SCOPE_EM_OP_PRO : scope;
@@ -151,16 +179,34 @@ public class AuthManagerServiceImpl extends IAuthManagerService.Stub {
             result.putString(KEY_ERROR, "NetworkError");
             return result;
         }
+        if (supervision) {
+            if (!SupervisionActivity.isSystemAccount(context, account)
+                    || (SupervisionTokenProvider.requiresProfileOwner(scope) && !SupervisionActivity.isProfileOwner(context))) {
+                result.putString(KEY_ERROR, "UserCancel");
+                return result;
+            }
+            Bundle response = SupervisionTokenProvider.request(context, account, scope);
+            if (response != null) {
+                result.putString(KEY_ERROR, response.getString(KEY_ERROR, "NetworkError"));
+                String token = response.getString(KEY_AUTHTOKEN);
+                if (token != null) {
+                    String granted = response.getString("grantedScopes");
+                    if (granted != null && !granted.startsWith("oauth2:") && scope.startsWith("oauth2:")) granted = "oauth2:" + granted;
+                    putToken(result, token, response.getLong("expiry"), scope, granted);
+                }
+                return result;
+            }
+            if (PendingSupervision.isPending(get(context), account) || (indirect && SupervisionTokenProvider.BOOTSTRAP.equals(scope))) {
+                result.putString(KEY_ERROR, "UserCancel");
+                return result;
+            }
+        }
         try {
             AuthResponse res = authManager.requestAuthWithBackgroundResolution(false);
             if (res.auth != null) {
-                if (!AuthConstants.SCOPE_GET_ACCOUNT_ID.equals(scope))
+                if (!supervision && !AuthConstants.SCOPE_GET_ACCOUNT_ID.equals(scope))
                     Log.d(TAG, "getToken: " + res);
-                result.putString(KEY_AUTHTOKEN, res.auth);
-                Bundle details = new Bundle();
-                details.putParcelable("TokenData", new TokenData(res.auth, res.expiry, scope.startsWith("oauth2:"), getScopes(res.grantedScopes != null ? res.grantedScopes : scope)));
-                result.putBundle("tokenDetails", details);
-                result.putString(KEY_ERROR, "OK");
+                putToken(result, res.auth, res.expiry, scope, res.grantedScopes);
             } else {
                 result.putString(KEY_ERROR, "NeedPermission");
                 Intent i = new Intent(context, AskPermissionActivity.class);
@@ -191,6 +237,15 @@ public class AuthManagerServiceImpl extends IAuthManagerService.Stub {
                 result.putParcelable(KEY_USER_RECOVERY_INTENT, UnpackingRedirectActivity.createIntent(context, pi));
                 result.putParcelable(KEY_USER_RECOVERY_PENDING_INTENT, pi);
             }
+        } catch (SupervisionRequiredException e) {
+            result.putString(KEY_ERROR, ErrorResolverKt.THIRD_PARTY_DEVICE_MANAGEMENT_REQUIRED);
+            Intent recovery = SupervisionActivity.createIntent(context, authManager.getAccount());
+            PendingIntent pending = UnpackingRedirectActivity.createUniquePendingIntent(context, recovery);
+            result.putParcelable(KEY_USER_RECOVERY_INTENT, UnpackingRedirectActivity.createIntent(context, pending));
+            result.putParcelable(KEY_USER_RECOVERY_PENDING_INTENT, pending);
+            if (notify && SDK_INT >= 21) {
+                AccountNotificationKt.sendAccountActionNotification(context, authManager.getAccount(), recovery);
+            }
         } catch (IOException e) {
             Log.w(TAG, e);
             result.putString(KEY_ERROR, "NetworkError");
@@ -214,6 +269,13 @@ public class AuthManagerServiceImpl extends IAuthManagerService.Stub {
         } else {
             accounts = AccountManager.get(context).getAccountsByType(accountType);
         }
+        if (!SupervisionActivity.isSupervisor(context, PackageUtils.getCallingPackage(context))) {
+            ArrayList<Account> visible = new ArrayList<>();
+            for (Account account : accounts) {
+                if (!PendingSupervision.isPending(get(context), account)) visible.add(account);
+            }
+            accounts = visible.toArray(new Account[0]);
+        }
         Bundle res = new Bundle();
         res.putParcelableArray(KEY_ACCOUNTS, accounts);
         return res;
@@ -231,6 +293,7 @@ public class AuthManagerServiceImpl extends IAuthManagerService.Stub {
         if (SDK_INT >= 26) {
             Map<Account, Integer> visibilityForPackage = get(context).getAccountsAndVisibilityForPackage(packageName, AuthConstants.DEFAULT_ACCOUNT_TYPE);
             for (Account account : get(context).getAccountsByType(AuthConstants.DEFAULT_ACCOUNT_TYPE)) {
+                if (PendingSupervision.isPending(get(context), account)) continue;
                 Integer visibility = visibilityForPackage.get(account);
                 if (visibility != null && visibility != VISIBILITY_VISIBLE) {
                     get(context).setAccountVisibility(account, packageName, VISIBILITY_VISIBLE);

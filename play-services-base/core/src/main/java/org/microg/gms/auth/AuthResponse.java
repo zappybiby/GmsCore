@@ -37,6 +37,10 @@ public class AuthResponse {
     public String email;
     @ResponseField("services")
     public String services;
+    @ResponseField("DmStatus")
+    public String dmStatus;
+    @ResponseField("DmReason")
+    public String dmReason;
     @ResponseField("GooglePlusUpgrade")
     public boolean isGooglePlusUpgrade;
     @ResponseField("PicasaUser")

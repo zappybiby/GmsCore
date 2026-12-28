@@ -558,6 +558,12 @@
             android:name=".auth.GetToken"
             android:exported="true" />
 
+        <provider
+            android:name="org.microg.gms.accountaction.SupervisionTokenProvider"
+            android:authorities="${applicationId}.auth.supervision"
+            android:exported="false"
+            android:process=":ui" />
+
         <activity
             android:name=".auth.TokenActivity"
             android:exported="true"
@@ -702,6 +708,25 @@
             android:excludeFromRecents="true"
             android:configChanges="keyboardHidden|keyboard|orientation|screenSize"
             android:theme="@style/Theme.AppCompat.DayNight.Dialog"/>
+
+        <activity
+            android:name="org.microg.gms.accountaction.SupervisionServicesActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:process=":ui"
+            android:theme="@style/Theme.LoginBlue">
+            <intent-filter>
+                <action android:name="com.google.android.gms.auth.GOOGLE_SERVICES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="org.microg.gms.accountaction.SupervisionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:process=":ui"
+            android:theme="@style/Theme.AppCompat.DayNight.Dialog" />
 
         <activity
             android:name="org.microg.gms.accountaction.AccountActionActivity"

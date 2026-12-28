@@ -32,6 +32,9 @@ enum class Requirement {
  */
 data object Reauthenticate : Resolution()
 
+/** The server requires Family Link to supervise this device before issuing a token. */
+data object SupervisionRequired : Resolution()
+
 /**
  * Represents a situation that is known to be unsupported by microG.
  * Advise the user to remove the account.

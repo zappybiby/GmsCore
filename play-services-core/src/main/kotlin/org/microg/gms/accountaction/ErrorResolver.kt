@@ -28,6 +28,20 @@ const val DEVICE_MANAGEMENT_SCREENLOCK_REQUIRED = "DeviceManagementScreenlockReq
  */
 const val DEVICE_MANAGEMENT_REQUIRED = "DeviceManagementRequired"
 
+const val THIRD_PARTY_DEVICE_MANAGEMENT_REQUIRED = "ThirdPartyDeviceManagementRequired"
+
+class SupervisionRequiredException : IOException(THIRD_PARTY_DEVICE_MANAGEMENT_REQUIRED)
+
+fun isSupervisionRequired(status: String?, reason: String?) =
+    status == THIRD_PARTY_DEVICE_MANAGEMENT_REQUIRED && reason == "SupervisionDM"
+
+internal fun String.authErrorField(key: String): String? =
+    lineSequence().singleOrNull { it.startsWith("$key=") }?.substringAfter('=')
+
+// Other device managers use the same Error value. Only the ErrorCode identifies Family Link.
+fun isSupervisionRequired(message: String?) = message != null &&
+    isSupervisionRequired(message.authErrorField("Error"), message.authErrorField("ErrorCode"))
+
 /**
  * Indicates that the user is using an enterprise account that is set up to use Advanced
  * device management features, for which it is required to install a device manager,
@@ -49,11 +63,11 @@ const val TAG = "GmsAccountErrorResolve"
  * @return `null` if it is unknown how to resolve the problem, an
  * appropriate `Resolution` otherwise
  */
-fun Context.resolveAuthErrorMessage(s: String): Resolution? = if (s.startsWith("Error=")) {
-    resolveAuthErrorMessage(s.drop("Error=".length))
+fun Context.resolveAuthErrorMessage(s: String): Resolution? = if (isSupervisionRequired(s)) {
+    SupervisionRequired
 } else if (s.contains(SERVER_ERROR)) {
     Reauthenticate
-} else when (s) {
+} else when (s.removePrefix("Error=")) {
     DEVICE_MANAGEMENT_SCREENLOCK_REQUIRED -> listOf(
         Requirement.ENABLE_CHECKIN,
         Requirement.ENABLE_GCM,
@@ -114,8 +128,10 @@ fun Context.isMicrogAppGcmAllowed(): Boolean {
 
 }
 
+@Throws(IOException::class)
 fun <T> Resolution.initiateFromBackgroundBlocking(context: Context, account: Account, retryFunction: RetryFunction<T>): T? {
     when (this) {
+        SupervisionRequired -> throw SupervisionRequiredException()
         CryptAuthSyncKeys -> {
             Log.d(TAG, "Resolving account error by performing cryptauth sync keys call.")
             runBlocking {
@@ -144,8 +160,13 @@ fun <T> Resolution.initiateFromBackgroundBlocking(context: Context, account: Acc
     }
 }
 
+@Throws(IOException::class)
 fun <T> Resolution.initiateFromForegroundBlocking(context: Context, account: Account, retryFunction: RetryFunction<T>): T? {
     when (this) {
+        SupervisionRequired -> {
+            context.startActivity(SupervisionActivity.createIntent(context, account))
+            throw SupervisionRequiredException()
+        }
         CryptAuthSyncKeys -> {
             Log.d(TAG, "Resolving account error by performing cryptauth sync keys call.")
             runBlocking {

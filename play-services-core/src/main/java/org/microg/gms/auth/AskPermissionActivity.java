@@ -40,6 +40,8 @@ import android.widget.TextView;
 
 import com.google.android.gms.R;
 
+import org.microg.gms.accountaction.SupervisionActivity;
+import org.microg.gms.accountaction.SupervisionRequiredException;
 import org.microg.gms.common.PackageUtils;
 import org.microg.gms.people.PeopleManager;
 
@@ -59,6 +61,7 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
     public static final String EXTRA_CONSENT_DATA = "consent_data";
 
     private static final String TAG = "GmsAuthAskPermission";
+    private static final int REQUEST_SUPERVISION = 1;
     private AuthManager authManager;
     private IntentData data;
 
@@ -168,6 +171,10 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
         findViewById(android.R.id.button2).setEnabled(false);
         findViewById(R.id.progress_bar).setVisibility(VISIBLE);
         findViewById(R.id.no_progress_bar).setVisibility(GONE);
+        requestToken(false);
+    }
+
+    private void requestToken(boolean afterSetup) {
         new Thread(() -> {
             Bundle result = null;
             try {
@@ -178,6 +185,15 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
                 result.putString(KEY_ACCOUNT_TYPE, data.accountType);
                 result.putString(KEY_ANDROID_PACKAGE_NAME, data.packageName);
                 result.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, true);
+            } catch (SupervisionRequiredException e) {
+                runOnUiThread(() -> {
+                    if (afterSetup) {
+                        onDeny();
+                    } else {
+                        startActivityForResult(SupervisionActivity.createIntent(this, data.account), REQUEST_SUPERVISION);
+                    }
+                });
+                return;
             } catch (IOException e) {
                 Log.w(TAG, e);
             }
@@ -188,10 +204,19 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
                     setAccountAuthenticatorResult(finalResult);
                     resultIntent.putExtras(finalResult);
                 }
-                setResult(RESULT_OK, resultIntent);
+                setResult(finalResult == null ? RESULT_CANCELED : RESULT_OK, resultIntent);
                 finish();
             });
         }).start();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_SUPERVISION) {
+            if (resultCode == RESULT_OK) requestToken(true);
+            else onDeny();
+        }
     }
 
     public void onDeny() {

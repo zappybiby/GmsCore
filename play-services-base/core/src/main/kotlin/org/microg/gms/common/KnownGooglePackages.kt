@@ -56,6 +56,10 @@ private const val SHA256 = "SHA-256"
 
 data class PackageAndCertHash(val packageName: String, val algorithm: String, val certHash: String)
 
+val FAMILY_LINK_SUPERVISOR = PackageAndCertHash(
+    "com.google.android.gms.supervision", SHA256, "84ce21fa4f621e838cbc8c4d2cd6010fec19afdcb4978926a3f1fd37a3ae1676"
+)
+
 private val KNOWN_GOOGLE_PACKAGES = mapOf(
     // Legacy set
     // These include all previously KNOWN_GOOGLE_PACKAGES and grant them all google package permissions
@@ -186,6 +190,9 @@ private val KNOWN_GOOGLE_PACKAGES = mapOf(
         PackageAndCertHash("com.google.android.apps.kids.familylink", SHA256, "6b58bb84c1c6d081d950448ff5c051a34769d7fd8d415452c86efeb808716c0e"),
         setOf(ACCOUNT, AUTH, OWNER)
     ),
+
+    // The Android supervisor reads android_id through GServices during enrollment.
+    Pair(FAMILY_LINK_SUPERVISOR, emptySet()),
 
     // Google Kids home
     Pair(

@@ -15,9 +15,15 @@ import android.util.Log;
 
 import androidx.annotation.NonNull;
 import org.microg.gms.accountaction.ErrorResolverKt;
+import org.microg.gms.accountaction.PendingSupervision;
 import org.microg.gms.accountaction.Resolution;
+import org.microg.gms.accountaction.SupervisionActivity;
+import org.microg.gms.accountaction.SupervisionRequiredException;
+import org.microg.gms.accountaction.SupervisionTokenProvider;
+import org.microg.gms.common.Constants;
 import org.microg.gms.common.NotOkayException;
 import org.microg.gms.common.PackageUtils;
+import org.microg.gms.people.PeopleManager;
 import org.microg.gms.settings.SettingsContract;
 
 import java.io.IOException;
@@ -315,6 +321,10 @@ public class AuthManager {
 
     @NonNull
     public AuthResponse requestAuth(boolean legacy) throws IOException {
+        if (PendingSupervision.isPending(getAccountManager(), getAccount()) &&
+                !(AuthConstants.SCOPE_GET_ACCOUNT_ID.equals(service) && SupervisionActivity.isSupervisor(context, packageName))) {
+            throw new SupervisionRequiredException();
+        }
         if (service.equals(AuthConstants.SCOPE_GET_ACCOUNT_ID)) {
             AuthResponse response = new AuthResponse();
             response.accountId = response.auth = getAccountManager().getUserData(getAccount(), "GoogleUserId");
@@ -333,11 +343,35 @@ public class AuthManager {
                 return response;
             }
         }
+        AuthResponse response = buildRequest(legacy, getAccountManager().getPassword(getAccount()),
+                !ignoreStoredPermission && isPermitted()).getResponse();
+        if (!isPermitted() && !isTrustGooglePermitted(context)) {
+            response.auth = null;
+        } else {
+            storeResponse(response);
+        }
+        return response;
+    }
+
+    // During sign-in the new credential is not yet in AccountManager. Never use a cached token here.
+    public static AuthResponse requestLoginProfile(Context context, Account account, String token) throws IOException {
+        AuthManager manager = new AuthManager(context, account.name, Constants.GMS_PACKAGE_NAME, PeopleManager.USERINFO_SCOPE);
+        return manager.buildRequest(false, token, true).getResponse();
+    }
+
+    public static AuthResponse requestSupervisionToken(Context context, Account account, String token, String scope) throws IOException {
+        if (!SupervisionTokenProvider.isSetupScope(scope)) throw new IllegalArgumentException("Unknown supervision scope");
+        AuthManager manager = new AuthManager(context, account.name, SupervisionActivity.SUPERVISION_PACKAGE, scope);
+        manager.setOauth2Foreground("1");
+        return manager.buildRequest(false, token, true).getResponse();
+    }
+
+    private AuthRequest buildRequest(boolean legacy, String token, boolean permitted) {
         AuthRequest request = new AuthRequest().fromContext(context)
                 .source("android")
                 .app(packageName, getPackageSignature())
                 .email(accountName)
-                .token(getAccountManager().getPassword(getAccount()))
+                .token(token)
                 .service(service)
                 .delegation(delegationType, delegateeUserId)
                 .oauth2Foreground(oauth2Foreground)
@@ -348,7 +382,7 @@ public class AuthManager {
                 .itCaveatTypes(itCaveatTypes)
                 .tokenRequestOptions(tokenRequestOptions)
                 .systemPartition(isSystemApp())
-                .hasPermission(!ignoreStoredPermission && isPermitted())
+                .hasPermission(permitted)
                 .putDynamicFiledMap(dynamicFields);
         if (isGmsApp) {
             request.appIsGms();
@@ -358,13 +392,7 @@ public class AuthManager {
         } else {
             request.callerIsApp();
         }
-        AuthResponse response = request.getResponse();
-        if (!isPermitted() && !isTrustGooglePermitted(context)) {
-            response.auth = null;
-        } else {
-            storeResponse(response);
-        }
-        return response;
+        return request;
     }
 
     public String getService() {

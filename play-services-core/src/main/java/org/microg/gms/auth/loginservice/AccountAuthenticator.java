@@ -22,6 +22,8 @@ import com.google.android.gms.common.internal.CertData;
 import org.microg.gms.accountaction.ErrorResolverKt;
 import org.microg.gms.accountaction.Reauthenticate;
 import org.microg.gms.accountaction.Resolution;
+import org.microg.gms.accountaction.SupervisionActivity;
+import org.microg.gms.accountaction.SupervisionRequiredException;
 import org.microg.gms.auth.*;
 import org.microg.gms.auth.login.LoginActivity;
 import org.microg.gms.common.NotOkayException;
@@ -178,6 +180,12 @@ public class AccountAuthenticator extends AbstractAccountAuthenticator {
                 result.putParcelable(KEY_INTENT, UnpackingRedirectActivity.exposeUniqueIntent(context, i));
                 return result;
             }
+        } catch (SupervisionRequiredException e) {
+            Intent recovery = SupervisionActivity.createIntent(context, account);
+            recovery.putExtra(KEY_ACCOUNT_AUTHENTICATOR_RESPONSE, response);
+            Bundle result = new Bundle();
+            result.putParcelable(KEY_INTENT, UnpackingRedirectActivity.exposeUniqueIntent(context, recovery));
+            return result;
         } catch (ReauthenticationRequiredException e) {
             Log.w(TAG, "Re-authentication required for account " + account.name, e);
             return createReAuthIntentResult(response, account, options);

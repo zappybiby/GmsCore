@@ -21,6 +21,7 @@ import android.accounts.AccountAuthenticatorResponse;
 import android.accounts.AccountManager;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
@@ -50,6 +51,11 @@ import com.google.android.gms.R;
 
 import org.json.JSONArray;
 import org.microg.gms.accountaction.AccountNotificationKt;
+import org.microg.gms.accountaction.ErrorResolverKt;
+import org.microg.gms.accountaction.PendingSupervision;
+import org.microg.gms.accountaction.Resolution;
+import org.microg.gms.accountaction.SupervisionActivity;
+import org.microg.gms.accountaction.SupervisionTokenProvider;
 import org.microg.gms.accountsettings.ui.MainActivity;
 import org.microg.gms.auth.AuthConstants;
 import org.microg.gms.auth.AuthManager;
@@ -59,6 +65,7 @@ import org.microg.gms.checkin.CheckinManager;
 import org.microg.gms.checkin.LastCheckinInfo;
 import org.microg.gms.common.Constants;
 import org.microg.gms.common.HttpFormClient;
+import org.microg.gms.common.NotOkayException;
 import org.microg.gms.common.Utils;
 import org.microg.gms.people.PeopleManager;
 import org.microg.gms.profile.Build;
@@ -66,6 +73,7 @@ import org.microg.gms.profile.ProfileManager;
 
 import java.io.IOException;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Locale;
 
 import static android.accounts.AccountManager.PACKAGE_NAME_KEY_LEGACY_NOT_VISIBLE;
@@ -101,6 +109,7 @@ public class LoginActivity extends AssistantActivity {
     private static final String ACTION_UPDATE_ACCOUNT = "com.google.android.gms.auth.GOOGLE_ACCOUNT_CHANGE";
     private static final String PERMISSION_UPDATE_ACCOUNT = "com.google.android.gms.auth.permission.GOOGLE_ACCOUNT_CHANGE";
     private static final int REQUEST_CODE_SIGNUP = 1001;
+    private static final int REQUEST_CODE_SUPERVISION = 1002;
 
     private final FidoHandler fidoHandler = new FidoHandler(this);
     private final DroidGuardHandler dgHandler = new DroidGuardHandler(this);
@@ -114,6 +123,7 @@ public class LoginActivity extends AssistantActivity {
     private int state = 0;
     private boolean isReAuth = false;
     private Account reAuthAccount;
+    private PendingLogin pendingLogin;
 
     @SuppressLint("AddJavascriptInterface")
     @Override
@@ -121,6 +131,7 @@ public class LoginActivity extends AssistantActivity {
         super.onCreate(savedInstanceState);
         accountType = AuthConstants.DEFAULT_ACCOUNT_TYPE;
         accountManager = AccountManager.get(LoginActivity.this);
+        if (SDK_INT >= 26) PendingSupervision.removeInterrupted(accountManager);
         inputMethodManager = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         webView = createWebView(this);
         webView.addJavascriptInterface(new JsBridge(), "mm");
@@ -197,12 +208,24 @@ public class LoginActivity extends AssistantActivity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_CODE_SIGNUP) {
             webView.reload();
+        } else if (requestCode == REQUEST_CODE_SUPERVISION) {
+            PendingLogin login = pendingLogin;
+            if (login != null && resultCode == RESULT_OK) {
+                login.session.onSetupResult();
+                login.verifySupervision();
+            } else {
+                loginCanceled();
+            }
         }
     }
 
     @Override
     protected void onNextButtonClicked() {
         super.onNextButtonClicked();
+        if (pendingLogin != null) {
+            pendingLogin.verifySupervision();
+            return;
+        }
         state++;
         if (state == 1) {
             init();
@@ -214,6 +237,10 @@ public class LoginActivity extends AssistantActivity {
     @Override
     protected void onBackButtonClicked() {
         super.onBackButtonClicked();
+        if (pendingLogin != null) {
+            loginCanceled();
+            return;
+        }
         state--;
         if (state == -1) {
             loginCanceled();
@@ -222,6 +249,7 @@ public class LoginActivity extends AssistantActivity {
 
     public void loginCanceled() {
         Log.d(TAG, "loginCanceled: ");
+        cancelPendingLogin();
         setResult(RESULT_CANCELED);
         if (response != null) {
             response.onError(AccountManager.ERROR_CODE_CANCELED, "Canceled");
@@ -350,47 +378,242 @@ public class LoginActivity extends AssistantActivity {
                 .getResponseAsync(new HttpFormClient.Callback<AuthResponse>() {
                     @Override
                     public void onResponse(AuthResponse response) {
-                        Account account = new Account(response.email, accountType);
-                        if (isReAuth && reAuthAccount != null && reAuthAccount.name.equals(account.name)) {
-                            accountManager.removeAccount(account, future -> saveAccount(account, response), null);
-                        } else {
-                            saveAccount(account, response);
+                        if (TextUtils.isEmpty(response.email) || TextUtils.isEmpty(response.token)) {
+                            failLogin(R.string.auth_general_error_desc);
+                            return;
+                        }
+                        try {
+                            new PendingLogin(response).start();
+                        } catch (IOException e) {
+                            onException(e);
                         }
                     }
 
                     @Override
                     public void onException(Exception exception) {
-                        Log.w(TAG, "onException", exception);
-                        runOnUiThread(() -> {
-                            showError(R.string.auth_general_error_desc);
-                            setNextButtonText(android.R.string.ok);
-                        });
-                        state = -2;
+                        if (exception instanceof NotOkayException && ErrorResolverKt.isSupervisionRequired(exception.getMessage())) {
+                            failLogin(R.string.auth_supervision_incomplete);
+                        } else {
+                            Log.w(TAG, "Account setup failed", exception);
+                            failLogin(R.string.auth_general_error_desc);
+                        }
                     }
                 });
     }
 
-    private void saveAccount(Account account, AuthResponse response) {
-        if (accountManager.addAccountExplicitly(account, response.token, null)) {
-            accountManager.setAuthToken(account, "SID", response.Sid);
-            accountManager.setAuthToken(account, "LSID", response.LSid);
-            accountManager.setUserData(account, "flags", "1");
-            accountManager.setUserData(account, "services", response.services);
-            accountManager.setUserData(account, "oauthAccessToken", "1");
-            accountManager.setUserData(account, "firstName", response.firstName);
-            accountManager.setUserData(account, "lastName", response.lastName);
-            if (!TextUtils.isEmpty(response.accountId))
-                accountManager.setUserData(account, "GoogleUserId", response.accountId);
+    private void cancelPendingLogin() {
+        if (pendingLogin != null) {
+            pendingLogin.cancel();
+            pendingLogin = null;
+        }
+    }
 
-            retrieveGmsToken(account);
-            setResult(RESULT_OK);
-        } else {
-            Log.w(TAG, "Account NOT created!");
-            runOnUiThread(() -> {
-                showError(R.string.auth_general_error_desc);
-                setNextButtonText(android.R.string.ok);
-            });
+    @Override
+    protected void onDestroy() {
+        cancelPendingLogin();
+        super.onDestroy();
+    }
+
+    private void failLogin(@StringRes int message) {
+        runOnUiThread(() -> {
+            if (isFinishing()) return;
+            cancelPendingLogin();
+            showError(message);
+            setNextButtonText(android.R.string.ok);
             state = -2;
+        });
+    }
+
+    // Keep the new credentials in memory while a required supervisor enrolls the device.
+    private class PendingLogin {
+        private final Account account;
+        private final AuthResponse credentials;
+        private AuthResponse gms;
+        private PendingSupervision pendingSupervision;
+        private SupervisionTokenProvider.Session session;
+        private volatile boolean canceled;
+        private boolean verifying;
+        private Resolution profileResolution;
+
+        PendingLogin(AuthResponse credentials) {
+            this.credentials = credentials;
+            account = new Account(credentials.email, accountType);
+        }
+
+        void start() throws IOException {
+            gms = new AuthRequest().fromContext(LoginActivity.this)
+                    .appIsGms()
+                    .callerIsGms()
+                    .service("ac2dm")
+                    .email(account.name)
+                    .token(credentials.token)
+                    .systemPartition(true)
+                    .hasPermission(true)
+                    .addAccount()
+                    .getAccountId()
+                    .droidguardResults("null")
+                    .getResponse();
+            if (ErrorResolverKt.isSupervisionRequired(credentials.dmStatus, credentials.dmReason)
+                    || ErrorResolverKt.isSupervisionRequired(gms.dmStatus, gms.dmReason)) {
+                Log.i(TAG, "Google requested Family Link during sign-in");
+                runOnUiThread(this::startSupervision);
+                return;
+            }
+            checkProfile();
+        }
+
+        void verifySupervision() {
+            if (verifying || canceled) return;
+            verifying = true;
+            setTitle(R.string.just_a_sec);
+            setMessage(R.string.auth_supervision_verifying);
+            findViewById(R.id.progress_bar).setVisibility(VISIBLE);
+            setNextButtonText(null);
+            setBackButtonText(android.R.string.cancel);
+            new Thread(() -> {
+                try {
+                    SupervisionTokenProvider.Confirmation confirmation = session.verify(LoginActivity.this);
+                    if (confirmation != null) {
+                        if (!canceled && !isFinishing() && !isDestroyed()) saveAccount(confirmation.getProfile());
+                        return;
+                    }
+                } catch (IOException e) {
+                    Log.w(TAG, "Could not verify supervision: " + e.getClass().getSimpleName());
+                }
+                // Removing the account here interrupts the supervisor's background policy sync.
+                runOnUiThread(() -> {
+                    if (canceled || isFinishing() || pendingLogin != this) return;
+                    verifying = false;
+                    showError(session.getClientRejected() ? R.string.auth_supervision_client_rejected : R.string.auth_supervision_incomplete);
+                    setNextButtonText(R.string.family_management_retry);
+                });
+            }).start();
+        }
+
+        private void checkProfile() {
+            if (isFinishing() || canceled) return;
+            AuthResponse profile = null;
+            try {
+                profile = AuthManager.requestLoginProfile(LoginActivity.this, account, credentials.token);
+            } catch (IOException e) {
+                if (e instanceof NotOkayException && ErrorResolverKt.isSupervisionRequired(e.getMessage())) {
+                    Log.i(TAG, "Google requires Family Link supervision before sign-in can finish");
+                    runOnUiThread(this::startSupervision);
+                    return;
+                }
+                if (e instanceof NotOkayException && e.getMessage() != null) {
+                    profileResolution = ErrorResolverKt.resolveAuthErrorMessage(LoginActivity.this, e.getMessage());
+                }
+                Log.w(TAG, "Could not obtain the profile token: " + e.getClass().getSimpleName());
+            }
+            if (!isFinishing() && !isDestroyed() && !canceled) saveAccount(profile);
+        }
+
+        private boolean hasSupervisionService() {
+            return credentials.services != null && Arrays.asList(credentials.services.split(",")).contains("usm");
+        }
+
+        void cancel() {
+            canceled = true;
+            session.close();
+            if (pendingSupervision != null) pendingSupervision.cancel();
+        }
+
+        private void startSupervision() {
+            if (isFinishing() || isDestroyed() || pendingLogin != null) return;
+            Intent intent = SupervisionActivity.getSetupIntent(LoginActivity.this, account, true);
+            if (SDK_INT < 26 || intent == null) {
+                failLogin(R.string.auth_supervision_unavailable);
+                return;
+            }
+            for (Account existing : accountManager.getAccountsByType(account.type)) {
+                if (!existing.equals(reAuthAccount) || !existing.equals(account)) {
+                    failLogin(R.string.auth_supervision_single_account);
+                    return;
+                }
+            }
+            session = new SupervisionTokenProvider.Session(account, credentials.token);
+            if (!session.begin()) {
+                failLogin(R.string.auth_supervision_incomplete);
+                return;
+            }
+            pendingLogin = this;
+            if (!account.equals(reAuthAccount)) {
+                String id = !TextUtils.isEmpty(credentials.accountId) ? credentials.accountId : gms.accountId;
+                if (TextUtils.isEmpty(id) || !hasSupervisionService()) {
+                    failLogin(R.string.auth_supervision_incomplete);
+                    return;
+                }
+                pendingSupervision = new PendingSupervision(accountManager, account);
+                if (!pendingSupervision.begin(credentials.services, id)) {
+                    failLogin(R.string.auth_supervision_incomplete);
+                    return;
+                }
+            }
+            try {
+                startActivityForResult(intent, REQUEST_CODE_SUPERVISION);
+            } catch (ActivityNotFoundException | SecurityException e) {
+                failLogin(R.string.auth_supervision_unavailable);
+            }
+        }
+
+        private void saveAccount(@Nullable AuthResponse profile) {
+            if (pendingSupervision != null) {
+                if (SDK_INT < 26 || !pendingSupervision.finish(credentials.token)) {
+                    failLogin(R.string.auth_supervision_incomplete);
+                    return;
+                }
+            } else if (account.equals(reAuthAccount)) {
+                if (!Arrays.asList(accountManager.getAccountsByType(account.type)).contains(account)) {
+                    failLogin(R.string.auth_general_error_desc);
+                    return;
+                }
+                accountManager.setPassword(account, credentials.token);
+            } else if (!accountManager.addAccountExplicitly(account, credentials.token, null)) {
+                failLogin(R.string.auth_general_error_desc);
+                return;
+            }
+            accountManager.setAuthToken(account, "SID", credentials.Sid);
+            accountManager.setAuthToken(account, "LSID", credentials.LSid);
+            accountManager.setUserData(account, "flags", "1");
+            accountManager.setUserData(account, "services", credentials.services);
+            accountManager.setUserData(account, "oauthAccessToken", "1");
+            accountManager.setUserData(account, "firstName", credentials.firstName);
+            accountManager.setUserData(account, "lastName", credentials.lastName);
+            if (!TextUtils.isEmpty(credentials.accountId))
+                accountManager.setUserData(account, "GoogleUserId", credentials.accountId);
+
+            AuthManager authManager = new AuthManager(LoginActivity.this, account.name, GMS_PACKAGE_NAME, "ac2dm");
+            authManager.setPermitted(true);
+            authManager.storeResponse(gms);
+            AuthManager profileManager = new AuthManager(LoginActivity.this, account.name, GMS_PACKAGE_NAME, PeopleManager.USERINFO_SCOPE);
+            profileManager.setPermitted(true);
+            if (profileResolution != null) {
+                try {
+                    profile = ErrorResolverKt.initiateFromBackgroundBlocking(profileResolution, LoginActivity.this,
+                            account, () -> profileManager.requestAuth(false));
+                } catch (IOException ignored) {
+                    Log.w(TAG, "Could not refresh profile after account recovery");
+                }
+            }
+            if (profile != null) {
+                profileManager.storeResponse(profile);
+                String id = PeopleManager.loadUserInfo(LoginActivity.this, account, profile.auth);
+                if (!TextUtils.isEmpty(id)) accountManager.setUserData(account, "GoogleUserId", id);
+            }
+            if (isAuthVisible(LoginActivity.this) && SDK_INT >= 26) {
+                accountManager.setAccountVisibility(account, PACKAGE_NAME_KEY_LEGACY_NOT_VISIBLE, VISIBILITY_USER_MANAGED_VISIBLE);
+            }
+            checkin(true);
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                if (session != null) session.close();
+                pendingLogin = null;
+                setResult(RESULT_OK);
+                returnSuccessResponse(account);
+                notifyGcmGroupUpdate(account.name);
+                if (SDK_INT >= 21) { finishAndRemoveTask(); } else finish();
+            });
         }
     }
 
@@ -409,47 +632,6 @@ public class LoginActivity extends AssistantActivity {
         intent.setPackage(VENDING_PACKAGE_NAME);
         intent.putExtra(AccountManager.KEY_ACCOUNT_NAME, account.name);
         sendBroadcast(intent, PERMISSION_UPDATE_ACCOUNT);
-    }
-    private void retrieveGmsToken(final Account account) {
-        final AuthManager authManager = new AuthManager(this, account.name, GMS_PACKAGE_NAME, "ac2dm");
-        authManager.setPermitted(true);
-        new AuthRequest().fromContext(this)
-                .appIsGms()
-                .callerIsGms()
-                .service(authManager.getService())
-                .email(account.name)
-                .token(AccountManager.get(this).getPassword(account))
-                .systemPartition(true)
-                .hasPermission(true)
-                .addAccount()
-                .getAccountId()
-                .droidguardResults("null")
-                .getResponseAsync(new HttpFormClient.Callback<AuthResponse>() {
-                    @Override
-                    public void onResponse(AuthResponse response) {
-                        authManager.storeResponse(response);
-                        String accountId = PeopleManager.loadUserInfo(LoginActivity.this, account);
-                        if (!TextUtils.isEmpty(accountId))
-                            accountManager.setUserData(account, "GoogleUserId", accountId);
-                        if (isAuthVisible(LoginActivity.this) && SDK_INT >= 26) {
-                            accountManager.setAccountVisibility(account, PACKAGE_NAME_KEY_LEGACY_NOT_VISIBLE, VISIBILITY_USER_MANAGED_VISIBLE);
-                        }
-                        checkin(true);
-                        returnSuccessResponse(account);
-                        notifyGcmGroupUpdate(account.name);
-                        if (SDK_INT >= 21) { finishAndRemoveTask(); } else finish();
-                    }
-
-                    @Override
-                    public void onException(Exception exception) {
-                        Log.w(TAG, "onException", exception);
-                        runOnUiThread(() -> {
-                            showError(R.string.auth_general_error_desc);
-                            setNextButtonText(android.R.string.ok);
-                        });
-                        state = -2;
-                    }
-                });
     }
 
     private void notifyGcmGroupUpdate(String accountName) {

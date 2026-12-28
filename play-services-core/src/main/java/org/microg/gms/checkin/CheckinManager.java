@@ -28,6 +28,7 @@ import org.microg.gms.common.Constants;
 import org.microg.gms.common.DeviceConfiguration;
 import org.microg.gms.common.Utils;
 import org.microg.gms.gservices.GServices;
+import org.microg.gms.accountaction.PendingSupervision;
 import org.microg.gms.settings.SettingsContract;
 
 import java.io.IOException;
@@ -48,6 +49,7 @@ public class CheckinManager {
         AccountManager accountManager = AccountManager.get(context);
         String accountType = AuthConstants.DEFAULT_ACCOUNT_TYPE;
         for (Account account : accountManager.getAccountsByType(accountType)) {
+            if (PendingSupervision.isPending(accountManager, account)) continue;
             String token = null;
             try{
                 token = new AuthRequest()
