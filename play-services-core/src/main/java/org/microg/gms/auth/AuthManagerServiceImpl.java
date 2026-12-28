@@ -324,7 +324,10 @@ public class AuthManagerServiceImpl extends IAuthManagerService.Stub {
 
     @Override
     public int hasCapabilities(HasCapabilitiesRequest request) throws RemoteException {
-        PackageUtils.assertGooglePackagePermission(context, GooglePackagePermission.ACCOUNT);
+        // Family Link checks the supervised account's capabilities when a new app is installed.
+        if (!SupervisionActivity.canQueryCapabilities(context, getCallingUid(), request.account)) {
+            PackageUtils.assertGooglePackagePermission(context, GooglePackagePermission.ACCOUNT);
+        }
         int result = new HasCapabilitiesHandler(context).handle(request);
         Log.d(TAG, "hasCapabilities(" + request.account + ", " + Arrays.toString(request.capabilities) + ") = " + result);
         return result;

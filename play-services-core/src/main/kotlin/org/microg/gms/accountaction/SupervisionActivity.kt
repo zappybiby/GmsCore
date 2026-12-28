@@ -35,6 +35,8 @@ import org.microg.gms.common.NotOkayException
 import org.microg.gms.ui.buildAlertDialog
 import java.io.IOException
 
+private fun String?.hasSupervisionService(): Boolean = this?.split(',')?.contains("usm") == true
+
 class SupervisionActivity : AppCompatActivity() {
     private val setup = SupervisionSetup(this)
     private val response by lazy {
@@ -121,6 +123,15 @@ class SupervisionActivity : AppCompatActivity() {
             return isSupervisor(context, SUPERVISION_PACKAGE) &&
                     policy.isProfileOwnerApp(SUPERVISION_PACKAGE) &&
                     policy.isAdminActive(profileOwnerReceiver)
+        }
+
+        @JvmStatic
+        fun canQueryCapabilities(context: Context, uid: Int, account: Account?): Boolean {
+            if (account == null || !isSystemAccount(context, account)) return false
+            if (!isSupervisorUid(context, uid) || !isProfileOwner(context)) return false
+            val manager = AccountManager.get(context)
+            return !PendingSupervision.isPending(manager, account) &&
+                    manager.getUserData(account, AuthConstants.KEY_ACCOUNT_SERVICES).hasSupervisionService()
         }
 
         private fun canManageProfile(context: Context): Boolean {
@@ -223,7 +234,7 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
 
         if (login != null && existing != account) {
             val pending = PendingSupervision(accountManager, account)
-            if (login.accountId.isNullOrEmpty() || !login.hasSupervisionService() ||
+            if (login.accountId.isNullOrEmpty() || !login.services.hasSupervisionService() ||
                 !pending.begin(login.services, login.accountId)
             ) {
                 return fail(R.string.auth_supervision_incomplete)
@@ -286,12 +297,10 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
     override fun onDestroy(owner: LifecycleOwner) = close()
 
     companion object {
-        private fun AuthResponse.hasSupervisionService(): Boolean = services?.split(',')?.contains("usm") == true
-
         @JvmStatic
         fun isRequired(context: Context, account: Account, login: AuthResponse): Boolean {
             if (isSupervisionRequired(login.dmStatus, login.dmReason)) return true
-            if (!login.hasSupervisionService() || login.token.isNullOrEmpty()) return false
+            if (!login.services.hasSupervisionService() || login.token.isNullOrEmpty()) return false
 
             // The usm service remains on the account even after this device has been enrolled.
             return try {
