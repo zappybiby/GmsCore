@@ -49,11 +49,8 @@ This can take a couple of minutes."</string>
     <string name="auth_supervision_client_rejected">Google did not recognize the Family Link setup client on this device. Sign-in is incomplete.</string>
     <string name="auth_supervision_setup">Set up supervision</string>
     <string name="auth_supervision_services">Services for Family Link</string>
-    <string name="auth_supervision_review">Review the microG services that Family Link uses to supervise <xliff:g example="account@example.com">%1$s</xliff:g> on this device.</string>
-    <string name="auth_supervision_registration">Google uses the device registration ID to identify this device during setup.</string>
-    <string name="auth_supervision_messaging">Cloud Messaging lets Family Link receive changes to parental controls. Allow push notifications for Family Link parental controls in microG.</string>
+    <string name="auth_supervision_review">Family Link uses device registration and Cloud Messaging to apply parental controls for <xliff:g example="account@example.com">%1$s</xliff:g> on this device.</string>
     <string name="auth_supervision_continue">Continue</string>
-    <string name="auth_supervision_verifying">Waiting for Google to confirm supervision…</string>
     <string name="auth_supervision_single_account">Family Link setup requires a profile with only this Google account. Other accounts on this device have been left unchanged.</string>
 
     <string name="auth_action_reauth_notification_title">Account action required</string>

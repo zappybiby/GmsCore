@@ -711,10 +711,11 @@
 
         <activity
             android:name="org.microg.gms.accountaction.SupervisionServicesActivity"
-            android:exported="true"
+            android:configChanges="keyboardHidden|keyboard|orientation|screenSize"
             android:excludeFromRecents="true"
+            android:exported="true"
             android:process=":ui"
-            android:theme="@style/Theme.LoginBlue">
+            android:theme="@style/Theme.App.Translucent">
             <intent-filter>
                 <action android:name="com.google.android.gms.auth.GOOGLE_SERVICES" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -19,7 +19,6 @@ import android.os.Build.VERSION.SDK_INT
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -30,10 +29,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.ByteString.Companion.decodeHex
+import org.microg.gms.auth.AuthConstants
 import org.microg.gms.auth.AuthManager
 import org.microg.gms.auth.AuthResponse
+import org.microg.gms.common.Constants
 import org.microg.gms.common.FAMILY_LINK_SUPERVISOR
 import org.microg.gms.common.NotOkayException
+import org.microg.gms.ui.buildAlertDialog
 import java.io.IOException
 
 /** Resolve a token request for an account that is already on the device. */
@@ -46,7 +48,9 @@ class SupervisionActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val account = IntentCompat.getParcelableExtra(intent, EXTRA_ACCOUNT, Account::class.java) ?: return finish()
-        AlertDialog.Builder(this)
+        response?.onRequestContinued()
+        buildAlertDialog()
+            .setIcon(R.drawable.ic_manage_accounts)
             .setTitle(R.string.auth_supervision_title)
             .setMessage(getString(R.string.auth_supervision_message, account.name))
             .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
@@ -96,6 +100,7 @@ class SupervisionActivity : AppCompatActivity() {
 
         @JvmStatic
         fun isProfileOwner(context: Context): Boolean {
+            if (SDK_INT < 28) return false
             val policy = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
             return isSupervisor(context, SUPERVISION_PACKAGE) && policy.isProfileOwnerApp(SUPERVISION_PACKAGE) && policy.isAdminActive(profileOwner)
         }
@@ -122,7 +127,7 @@ class SupervisionActivity : AppCompatActivity() {
 
         @JvmStatic
         fun isSystemAccount(context: Context, account: Account) =
-            SDK_INT >= 28 && account.type == "com.google" && context.packageName == "com.google.android.gms"
+            SDK_INT >= 28 && account.type == AuthConstants.DEFAULT_ACCOUNT_TYPE && context.packageName == Constants.GMS_PACKAGE_NAME
 
         @JvmStatic
         fun getSetupIntent(context: Context, account: Account, addingAccount: Boolean): Intent? {
@@ -160,17 +165,18 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
     private var onCanceled: Runnable? = null
 
     private val setup = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        val current = session ?: return@registerForActivityResult
+        val current = session ?: return@registerForActivityResult activity.finish()
         if (it.resultCode != Activity.RESULT_OK) return@registerForActivityResult cancel()
         current.onSetupResult()
         verify(current)
     }
 
     fun start(account: Account, login: AuthResponse?, existing: Account?, onSuccess: Runnable, onCancel: Runnable) {
-        if (activity.isFinishing || activity.isDestroyed || session != null) return
+        if (activity.isFinishing || activity.isDestroyed || onCanceled != null) return
         onCanceled = onCancel
+        if (SDK_INT < 28) return fail(R.string.auth_supervision_unavailable)
         val target = SupervisionActivity.getSetupIntent(activity, account, login != null)
-        if (SDK_INT < 28 || target == null) return fail(R.string.auth_supervision_unavailable)
+            ?: return fail(R.string.auth_supervision_unavailable)
         val manager = AccountManager.get(activity)
         val accounts = manager.getAccountsByType(account.type)
         if (accounts.any { it != account || it != existing }) return fail(R.string.auth_supervision_single_account)
@@ -189,12 +195,15 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
         }
         onConfirmed = Runnable {
             if (account !in manager.getAccountsByType(account.type)) return@Runnable fail(R.string.auth_supervision_incomplete)
-            if (pending != null) {
-                if (pending?.finish(token) != true) return@Runnable fail(R.string.auth_supervision_incomplete)
+            val entry = pending
+            if (entry != null) {
+                if (!entry.finish(token)) return@Runnable fail(R.string.auth_supervision_incomplete)
+                pending = null
             } else if (login != null) {
                 manager.setPassword(account, token)
             }
             close()
+            onCanceled = null
             onSuccess.run()
         }
         try {
@@ -219,7 +228,7 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
             when {
                 confirmed -> onConfirmed?.run()
                 current.clientRejected -> fail(R.string.auth_supervision_client_rejected)
-                else -> AlertDialog.Builder(activity)
+                else -> activity.buildAlertDialog()
                     .setTitle(R.string.auth_supervision_title)
                     .setMessage(R.string.auth_supervision_incomplete)
                     .setPositiveButton(R.string.family_management_retry) { _, _ -> verify(current) }
@@ -232,7 +241,7 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
 
     private fun fail(message: Int) {
         close()
-        AlertDialog.Builder(activity)
+        activity.buildAlertDialog()
             .setTitle(R.string.auth_supervision_title)
             .setMessage(message)
             .setPositiveButton(android.R.string.ok) { _, _ -> cancel() }

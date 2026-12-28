@@ -8,95 +8,62 @@ package org.microg.gms.accountaction
 import android.accounts.Account
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.microg.gms.gcm.GcmDatabase
-import org.microg.gms.gcm.GcmPrefs
+import org.microg.gms.ui.AskPushPermission
+import org.microg.gms.ui.buildAlertDialog
 
-/** The supervisor starts GOOGLE_SERVICES for a result after Android accepts the profile owner. */
-class SupervisionServicesActivity : ComponentActivity() {
+/** Family Link requests GOOGLE_SERVICES after Android accepts the profile owner. */
+class SupervisionServicesActivity : AppCompatActivity() {
     private val account by lazy { IntentCompat.getParcelableExtra(intent, "account", Account::class.java) }
-    private var registered by mutableStateOf(false)
-    private var messaging by mutableStateOf(false)
+    private val settings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { review() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (intent.action != "com.google.android.gms.auth.GOOGLE_SERVICES" || intent.getStringExtra("variant") != "kids") return finish()
+        review()
+    }
 
     private fun isCurrentSetup(account: Account) =
         SupervisionActivity.isSupervisor(this, callingPackage) && SupervisionActivity.isProfileOwner(this) &&
             SupervisionTokenProvider.isActive(account)
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    private fun review() {
         val account = account ?: return finish()
-        if (intent.action != "com.google.android.gms.auth.GOOGLE_SERVICES" || intent.getStringExtra("variant") != "kids" ||
-            !isCurrentSetup(account)) return finish()
-
-        setContent {
-            Surface(Modifier.fillMaxSize()) {
-                Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState())) {
-                    Text(stringResource(R.string.auth_supervision_services), Modifier.padding(16.dp), style = MaterialTheme.typography.headlineMedium)
-                    Text(stringResource(R.string.auth_supervision_review, account.name), Modifier.padding(16.dp))
-                    HorizontalDivider()
-                    UserInterventionCommonComponent(stringResource(R.string.service_name_checkin),
-                        stringResource(R.string.auth_supervision_registration), null, registered) {
-                        startActivity(Intent(ACTION_CHECKIN).setPackage(packageName))
+        if (!isCurrentSetup(account)) return finish()
+        lifecycleScope.launch {
+            val required = withContext(Dispatchers.IO) { requiredSetting() }
+            if (isFinishing) return@launch
+            buildAlertDialog()
+                .setTitle(R.string.auth_supervision_services)
+                .setMessage(getString(R.string.auth_supervision_review, account.name))
+                .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
+                .setOnCancelListener { finish() }
+                .setPositiveButton(required?.first ?: R.string.auth_supervision_continue) { _, _ ->
+                    if (!isCurrentSetup(account)) return@setPositiveButton finish()
+                    if (required != null) {
+                        settings.launch(required.second)
+                    } else {
+                        setResult(RESULT_OK)
+                        finish()
                     }
-                    UserInterventionCommonComponent(stringResource(R.string.service_name_mcs),
-                        stringResource(R.string.auth_supervision_messaging), null, messaging) {
-                        startActivity(Intent(ACTION_GCM).setPackage(packageName))
-                    }
-                    Row(Modifier.align(Alignment.End).padding(16.dp)) {
-                        val primary = colorResource(R.color.login_blue_theme_primary)
-                        TextButton(onClick = { finish() }, colors = ButtonDefaults.textButtonColors(contentColor = primary)) {
-                            Text(stringResource(android.R.string.cancel))
-                        }
-                        Button(enabled = registered && messaging, colors = ButtonDefaults.buttonColors(containerColor = primary), onClick = {
-                            if (isCurrentSetup(account)) setResult(RESULT_OK)
-                            finish()
-                        }) { Text(stringResource(R.string.auth_supervision_continue)) }
-                    }
-                }
-            }
+                }.show()
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (isFinishing) return
-        lifecycleScope.launch {
-            val (checkin, push) = withContext(Dispatchers.IO) {
-                val app = GcmDatabase(this@SupervisionServicesActivity).use { it.getApp(SupervisionActivity.SUPERVISION_PACKAGE) }
-                val allowed = app?.allowRegister ?: !GcmPrefs.get(this@SupervisionServicesActivity).confirmNewApps
-                isCheckinEnabled() to (isGcmEnabled() && allowed)
-            }
-            registered = checkin
-            messaging = push
+    private fun requiredSetting(): Pair<Int, Intent>? = when {
+        !isCheckinEnabled() -> R.string.auth_action_step_enable_checkin to Intent(ACTION_CHECKIN).setPackage(packageName)
+        !isGcmEnabled() -> R.string.auth_action_step_enable_gcm to Intent(ACTION_GCM).setPackage(packageName)
+        !isAppGcmAllowed(SupervisionActivity.SUPERVISION_PACKAGE) -> R.string.allow to Intent(this, AskPushPermission::class.java).apply {
+            putExtra(AskPushPermission.EXTRA_REQUESTED_PACKAGE, SupervisionActivity.SUPERVISION_PACKAGE)
+            putExtra(AskPushPermission.EXTRA_FORCE_ASK, true)
         }
+        else -> null
     }
 }

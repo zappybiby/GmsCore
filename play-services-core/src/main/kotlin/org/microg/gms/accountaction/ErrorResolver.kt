@@ -96,7 +96,7 @@ fun Context.resolveAuthErrorMessage(s: String): Resolution? = if (isSupervisionR
 fun Context.checkRequirementSatisfied(requirement: Requirement): Boolean = when (requirement) {
     Requirement.ENABLE_CHECKIN -> isCheckinEnabled()
     Requirement.ENABLE_GCM -> isGcmEnabled()
-    Requirement.ALLOW_MICROG_GCM -> isMicrogAppGcmAllowed()
+    Requirement.ALLOW_MICROG_GCM -> isAppGcmAllowed(Constants.GMS_PACKAGE_NAME)
     Requirement.ENABLE_LOCKSCREEN -> isLockscreenConfigured()
 }
 
@@ -116,16 +116,9 @@ fun Context.isCheckinEnabled(): Boolean {
 
 fun Context.isGcmEnabled(): Boolean = GcmPrefs.get(this).isEnabled
 
-fun Context.isMicrogAppGcmAllowed(): Boolean {
-    val gcmPrefs = GcmPrefs.get(this)
-    val gcmDatabaseEntry = GcmDatabase(this).use {
-        it.getApp(Constants.GMS_PACKAGE_NAME)
-    }
-    return !(gcmDatabaseEntry != null &&
-            !gcmDatabaseEntry.allowRegister ||
-            gcmDatabaseEntry == null &&
-            gcmPrefs.confirmNewApps)
-
+fun Context.isAppGcmAllowed(packageName: String): Boolean {
+    val app = GcmDatabase(this).use { it.getApp(packageName) }
+    return app?.allowRegister ?: !GcmPrefs.get(this).confirmNewApps
 }
 
 @Throws(IOException::class)
