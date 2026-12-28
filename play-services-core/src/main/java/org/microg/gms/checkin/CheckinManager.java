@@ -87,6 +87,10 @@ public class CheckinManager {
         for (CheckinResponse.GservicesSetting setting : response.setting) {
             GServices.setString(resolver, setting.name.utf8(), setting.value_.utf8());
         }
+        if (!response.setting.isEmpty()) {
+            // Apps may have cached a missing android_id before the first check-in.
+            resolver.notifyChange(GServices.CONTENT_URI, null, false);
+        }
 
         return info;
     }
