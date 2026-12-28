@@ -5,6 +5,7 @@
 
 package org.microg.gms.accountaction
 
+import android.Manifest
 import android.accounts.Account
 import android.accounts.AccountAuthenticatorResponse
 import android.accounts.AccountManager
@@ -39,17 +40,22 @@ import org.microg.gms.people.PeopleManager
 import org.microg.gms.ui.buildAlertDialog
 import java.io.IOException
 
-/** Resolve a token request for an account that is already on the device. */
 class SupervisionActivity : AppCompatActivity() {
     private val setup = SupervisionSetup(this)
     private val response by lazy {
-        IntentCompat.getParcelableExtra(intent, AccountManager.KEY_ACCOUNT_AUTHENTICATOR_RESPONSE, AccountAuthenticatorResponse::class.java)
+        IntentCompat.getParcelableExtra(
+            intent,
+            AccountManager.KEY_ACCOUNT_AUTHENTICATOR_RESPONSE,
+            AccountAuthenticatorResponse::class.java
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         val account = IntentCompat.getParcelableExtra(intent, EXTRA_ACCOUNT, Account::class.java) ?: return finish()
         response?.onRequestContinued()
+
         buildAlertDialog()
             .setIcon(R.drawable.ic_manage_accounts)
             .setTitle(R.string.auth_supervision_title)
@@ -57,14 +63,21 @@ class SupervisionActivity : AppCompatActivity() {
             .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
             .setOnCancelListener { finish() }
             .setPositiveButton(R.string.auth_supervision_setup) { _, _ ->
-                setup.start(account, null, account, {
-                    cancelAccountNotificationChannel(account)
-                    // Android retries with the original caller's permissions.
-                    response?.onResult(Bundle().apply { putBoolean("retry", true) })
-                    setResult(RESULT_OK)
-                    super.finish()
-                }, ::finish)
-            }.show()
+                setup.start(
+                    account,
+                    login = null,
+                    existing = account,
+                    onSuccess = {
+                        cancelAccountNotificationChannel(account)
+                        // Let AccountManager retry the request with the original caller's permissions.
+                        response?.onResult(Bundle().apply { putBoolean("retry", true) })
+                        setResult(RESULT_OK)
+                        super.finish()
+                    },
+                    onCancel = ::finish
+                )
+            }
+            .show()
     }
 
     override fun finish() {
@@ -75,11 +88,15 @@ class SupervisionActivity : AppCompatActivity() {
     companion object {
         private const val EXTRA_ACCOUNT = "account"
         private const val ACTION_HANDLE_MANAGED = "com.google.android.gms.auth.account.HANDLE_MANAGED"
-        @JvmField
-        val SUPERVISION_PACKAGE = FAMILY_LINK_SUPERVISOR.packageName
         private const val FLOW_ADD_ACCOUNT = 0
         private const val FLOW_GET_TOKEN = 1
-        private val profileOwner = ComponentName(SUPERVISION_PACKAGE, "com.google.android.gms.kids.account.receiver.ProfileOwnerReceiver")
+
+        @JvmField
+        val SUPERVISION_PACKAGE = FAMILY_LINK_SUPERVISOR.packageName
+
+        private val profileOwnerReceiver = ComponentName(
+            SUPERVISION_PACKAGE, "com.google.android.gms.kids.account.receiver.ProfileOwnerReceiver"
+        )
         private val userQueryPermissions = listOf(
             "android.permission.MANAGE_USERS",
             "android.permission.CREATE_USERS",
@@ -91,44 +108,54 @@ class SupervisionActivity : AppCompatActivity() {
             Intent(context, SupervisionActivity::class.java).putExtra(EXTRA_ACCOUNT, account)
 
         @JvmStatic
-        fun isSupervisor(context: Context, packageName: String?) =
-            SDK_INT >= 28 && packageName == SUPERVISION_PACKAGE &&
-                context.packageManager.hasSigningCertificate(SUPERVISION_PACKAGE, FAMILY_LINK_SUPERVISOR.certHash.decodeHex().toByteArray(), PackageManager.CERT_INPUT_SHA256)
+        fun isSupervisor(context: Context, packageName: String?): Boolean =
+            SDK_INT >= 28 && packageName == SUPERVISION_PACKAGE && context.packageManager.hasSigningCertificate(
+                SUPERVISION_PACKAGE,
+                FAMILY_LINK_SUPERVISOR.certHash.decodeHex().toByteArray(),
+                PackageManager.CERT_INPUT_SHA256
+            )
 
         @JvmStatic
-        fun isSupervisorUid(context: Context, uid: Int) = SDK_INT >= 28 &&
-            context.packageManager.getPackagesForUid(uid)?.contains(SUPERVISION_PACKAGE) == true
+        fun isSupervisorUid(context: Context, uid: Int): Boolean =
+            SDK_INT >= 28 && context.packageManager.getPackagesForUid(uid)?.contains(SUPERVISION_PACKAGE) == true
 
         @JvmStatic
         fun isProfileOwner(context: Context): Boolean {
             if (SDK_INT < 28) return false
             val policy = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
-            return isSupervisor(context, SUPERVISION_PACKAGE) && policy.isProfileOwnerApp(SUPERVISION_PACKAGE) && policy.isAdminActive(profileOwner)
+            return isSupervisor(context, SUPERVISION_PACKAGE) &&
+                    policy.isProfileOwnerApp(SUPERVISION_PACKAGE) &&
+                    policy.isAdminActive(profileOwnerReceiver)
         }
 
         private fun canManageProfile(context: Context): Boolean {
             if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_DEVICE_ADMIN)) return false
             val receiver = try {
-                context.packageManager.getReceiverInfo(profileOwner, 0)
+                context.packageManager.getReceiverInfo(profileOwnerReceiver, 0)
             } catch (_: PackageManager.NameNotFoundException) {
                 return false
             }
-            if (!receiver.enabled || receiver.permission != android.Manifest.permission.BIND_DEVICE_ADMIN) return false
+            if (!receiver.enabled || receiver.permission != Manifest.permission.BIND_DEVICE_ADMIN) return false
             if (isProfileOwner(context)) return true
             if (Settings.Secure.getInt(context.contentResolver, "user_setup_complete", 0) == 0) return true
 
-            // After device setup Android Settings only accepts a system-designated supervisor.
-            fun config(name: String): String {
+            // After device setup, Settings only accepts the supervisor configured by the system.
+            // Neither configuration string has a public resource ID.
+            fun getSystemString(name: String): String {
                 val id = context.resources.getIdentifier(name, "string", "android")
                 return if (id == 0) "" else context.getString(id)
             }
-            return config("config_systemSupervision") == SUPERVISION_PACKAGE ||
-                ComponentName.unflattenFromString(config("config_defaultSupervisionProfileOwnerComponent")) == profileOwner
+
+            return getSystemString("config_systemSupervision") == SUPERVISION_PACKAGE ||
+                    ComponentName.unflattenFromString(
+                        getSystemString("config_defaultSupervisionProfileOwnerComponent")
+                    ) == profileOwnerReceiver
         }
 
         @JvmStatic
-        fun isSystemAccount(context: Context, account: Account) =
-            SDK_INT >= 28 && account.type == AuthConstants.DEFAULT_ACCOUNT_TYPE && context.packageName == Constants.GMS_PACKAGE_NAME
+        fun isSystemAccount(context: Context, account: Account): Boolean =
+            SDK_INT >= 28 && account.type == AuthConstants.DEFAULT_ACCOUNT_TYPE &&
+                    context.packageName == Constants.GMS_PACKAGE_NAME
 
         @JvmStatic
         fun getSetupIntent(context: Context, account: Account, addingAccount: Boolean): Intent? {
@@ -142,11 +169,20 @@ class SupervisionActivity : AppCompatActivity() {
                         it.metaData?.getString("handle.managed.account.category") == "kids"
                 } ?: return null
             if (!isSupervisor(context, handler.packageName) || !canManageProfile(context)) return null
-            if (pm.checkPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS, handler.packageName) != PackageManager.PERMISSION_GRANTED) return null
-            // On Android 14+ the setup activity calls UserManager.isMainUser() before displaying its UI.
-            if (SDK_INT >= 34 && userQueryPermissions.none {
+            if (pm.checkPermission(Manifest.permission.WRITE_SECURE_SETTINGS, handler.packageName) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return null
+            }
+            // On Android 14 and later, Family Link calls UserManager.isMainUser() before showing setup.
+            if (SDK_INT >= 34 &&
+                userQueryPermissions.none {
                     pm.checkPermission(it, handler.packageName) == PackageManager.PERMISSION_GRANTED
-                }) return null
+                }
+            ) {
+                return null
+            }
+
             return intent.setClassName(handler.packageName, handler.name)
                 .putExtra(EXTRA_ACCOUNT, account)
                 .putExtra("is_setup_wizard", false)
@@ -158,61 +194,74 @@ class SupervisionActivity : AppCompatActivity() {
     }
 }
 
-/** Both adding an account and recovering a rejected token require the same parent review. */
+/** Starts Family Link setup from either sign-in or a token request for an existing account. */
 class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecycleObserver {
     private var session: SupervisionTokenProvider.Session? = null
-    private var pending: PendingSupervision? = null
+    private var pendingAccount: PendingSupervision? = null
     private var onConfirmed: ((SupervisionTokenProvider.Confirmation) -> Unit)? = null
     private var onCanceled: Runnable? = null
 
-    private val setup = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        val current = session ?: return@registerForActivityResult activity.finish()
-        if (it.resultCode != Activity.RESULT_OK) return@registerForActivityResult cancel()
-        current.onSetupResult()
-        verify(current)
-    }
+    private val setupLauncher =
+        activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val current = session ?: return@registerForActivityResult activity.finish()
+            if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult cancel()
+            current.onSetupResult()
+            verify(current)
+        }
 
     fun start(account: Account, login: AuthResponse?, existing: Account?, onSuccess: Runnable, onCancel: Runnable) {
         if (activity.isFinishing || activity.isDestroyed || onCanceled != null) return
         onCanceled = onCancel
+
         if (SDK_INT < 28) return fail(R.string.auth_supervision_unavailable)
-        val target = SupervisionActivity.getSetupIntent(activity, account, login != null)
+        val setupIntent = SupervisionActivity.getSetupIntent(activity, account, addingAccount = login != null)
             ?: return fail(R.string.auth_supervision_unavailable)
-        val manager = AccountManager.get(activity)
-        val accounts = manager.getAccountsByType(account.type)
+
+        val accountManager = AccountManager.get(activity)
+        val accounts = accountManager.getAccountsByType(account.type)
         if (accounts.any { it != account || it != existing }) return fail(R.string.auth_supervision_single_account)
-        val token = if (login == null) manager.getPassword(account) else login.token
+        val token = if (login == null) accountManager.getPassword(account) else login.token
         if (token.isNullOrEmpty()) return fail(R.string.auth_supervision_incomplete)
 
         val current = SupervisionTokenProvider.Session(account, token)
         if (!current.begin()) return fail(R.string.auth_supervision_incomplete)
         session = current
         activity.lifecycle.addObserver(this)
+
         if (login != null && existing != account) {
-            val entry = PendingSupervision(manager, account)
+            val pending = PendingSupervision(accountManager, account)
             if (login.accountId.isNullOrEmpty() || !login.hasSupervisionService() ||
-                !entry.begin(login.services, login.accountId)) return fail(R.string.auth_supervision_incomplete)
-            pending = entry
+                !pending.begin(login.services, login.accountId)
+            ) {
+                return fail(R.string.auth_supervision_incomplete)
+            }
+            pendingAccount = pending
         }
+
         onConfirmed = confirm@{ result ->
-            if (manager.getAccountsByType(account.type).singleOrNull() != account || !SupervisionActivity.isProfileOwner(activity))
+            if (accountManager.getAccountsByType(account.type).singleOrNull() != account ||
+                !SupervisionActivity.isProfileOwner(activity)
+            ) {
                 return@confirm fail(R.string.auth_supervision_incomplete)
-            val entry = pending
-            if (entry != null) {
-                if (!entry.finish(token)) return@confirm fail(R.string.auth_supervision_incomplete)
-                pending = null
+            }
+            val pending = pendingAccount
+            if (pending != null) {
+                if (!pending.finish(token)) return@confirm fail(R.string.auth_supervision_incomplete)
+                pendingAccount = null
             } else if (login != null) {
-                manager.setPassword(account, token)
+                accountManager.setPassword(account, token)
             }
             close()
             onCanceled = null
             if (login != null && result.profile != null) {
-                AuthManager(activity, account.name, Constants.GMS_PACKAGE_NAME, PeopleManager.USERINFO_SCOPE).storeResponse(result.profile)
+                AuthManager(activity, account.name, Constants.GMS_PACKAGE_NAME, PeopleManager.USERINFO_SCOPE)
+                    .storeResponse(result.profile)
             }
             onSuccess.run()
         }
+
         try {
-            setup.launch(target)
+            setupLauncher.launch(setupIntent)
         } catch (_: ActivityNotFoundException) {
             fail(R.string.auth_supervision_unavailable)
         } catch (_: SecurityException) {
@@ -264,21 +313,22 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
         activity.lifecycle.removeObserver(this)
         session?.close()
         session = null
-        if (SDK_INT >= 22) pending?.cancel()
-        pending = null
+        if (SDK_INT >= 22) pendingAccount?.cancel()
+        pendingAccount = null
         onConfirmed = null
     }
 
     override fun onDestroy(owner: LifecycleOwner) = close()
 
     companion object {
-        private fun AuthResponse.hasSupervisionService() = services?.split(',')?.contains("usm") == true
+        private fun AuthResponse.hasSupervisionService(): Boolean = services?.split(',')?.contains("usm") == true
 
         @JvmStatic
         fun isRequired(context: Context, account: Account, login: AuthResponse): Boolean {
             if (isSupervisionRequired(login.dmStatus, login.dmReason)) return true
             if (!login.hasSupervisionService() || login.token.isNullOrEmpty()) return false
-            // The service alone does not mean Google requires enrollment on this device.
+
+            // The usm service remains on the account even after this device has been enrolled.
             return try {
                 AuthManager.requestLoginProfile(context, account, login.token)
                 false

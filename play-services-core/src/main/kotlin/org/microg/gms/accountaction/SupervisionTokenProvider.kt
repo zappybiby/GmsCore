@@ -27,7 +27,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-/** GetToken runs in another process. Only the UI process holds the pending login credential. */
+/**
+ * GetToken runs in a different process from LoginActivity. Request setup tokens here
+ * so the login credential stays in the UI process until supervision is confirmed.
+ */
 class SupervisionTokenProvider : ContentProvider() {
     class Confirmation(val profile: AuthResponse?)
 
@@ -35,43 +38,53 @@ class SupervisionTokenProvider : ContentProvider() {
         private val reference = WeakReference(this)
         private val closed = CountDownLatch(1)
         private val policyGranted = CountDownLatch(1)
-        @Volatile private var reviewed = false
-        @Volatile var clientRejected = false
+
+        @Volatile
+        private var reviewComplete = false
+
+        @Volatile
+        var clientRejected = false
             internal set
 
         @Synchronized
         fun begin(): Boolean {
-            val previous = active.get()
-            return closed.count != 0L && previous?.get() == null && active.compareAndSet(previous, reference)
+            val previous = activeSession.get()
+            return closed.count != 0L && previous?.get() == null && activeSession.compareAndSet(previous, reference)
         }
 
         fun onSetupResult() {
-            reviewed = true
+            reviewComplete = true
         }
 
         internal fun request(context: Context, scope: String): AuthResponse? {
-            // Google can issue kid.management before the parent has even seen the review screen.
-            val policyAfterReview = reviewed && scope == POLICY
+            // A request started before parent approval can still be in flight when setup returns.
+            val policyRequestedAfterReview = reviewComplete && scope == POLICY
             val result = AuthManager.requestSupervisionToken(context, account, credential, scope)
-            if (active.get()?.get() !== this || (requiresProfileOwner(scope) && !SupervisionActivity.isProfileOwner(context))) return null
-            if (policyAfterReview && !result.auth.isNullOrEmpty() &&
-                result.grantedScopes?.removePrefix("oauth2:")?.split(' ')?.toSet() == policyScopes) {
+            if (activeSession.get()?.get() !== this ||
+                (requiresProfileOwner(scope) && !SupervisionActivity.isProfileOwner(context))
+            ) {
+                return null
+            }
+            if (policyRequestedAfterReview && !result.auth.isNullOrEmpty() &&
+                result.grantedScopes?.removePrefix("oauth2:")?.split(' ')?.toSet() == policyScopes
+            ) {
                 policyGranted.countDown()
             }
             return result
         }
 
-        private fun canFinish(context: Context) =
-            active.get()?.get() === this && !clientRejected && SupervisionActivity.isProfileOwner(context)
+        private fun canFinish(context: Context): Boolean =
+            activeSession.get()?.get() === this && !clientRejected && SupervisionActivity.isProfileOwner(context)
 
-        // FINISH_DEVICE_SETUP can still be running when the supervisor's activity returns.
-        // Retry only the specific enrollment response, keeping the supervisor connected until then.
         @Throws(IOException::class)
         fun verify(context: Context): Confirmation? {
-            if (!reviewed || !canFinish(context)) return null
-            for (delay in longArrayOf(0, 1, 2, 4, 8, 15)) {
+            if (!reviewComplete || !canFinish(context)) return null
+
+            // Family Link can return RESULT_OK while FINISH_DEVICE_SETUP is still running.
+            // Retry only while Google still reports SupervisionDM.
+            for (delaySeconds in longArrayOf(0, 1, 2, 4, 8, 15)) {
                 try {
-                    if (closed.await(delay, TimeUnit.SECONDS)) return null
+                    if (closed.await(delaySeconds, TimeUnit.SECONDS)) return null
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     return null
@@ -82,9 +95,9 @@ class SupervisionTokenProvider : ContentProvider() {
                     Log.i(TAG, "Google issued a fresh profile token after Family Link setup")
                     return Confirmation(profile)
                 } catch (e: NotOkayException) {
-                    // A build without an OAuth registration cannot fetch the optional user profile.
-                    // In that case require a new grant for both policy scopes to the signed profile owner.
                     if (e.field("Error") == "UNREGISTERED_ON_API_CONSOLE") {
+                        // Without an OAuth registration, GmsCore cannot request userinfo.profile.
+                        // Require a fresh grant for both policy scopes to the profile owner instead.
                         Log.i(TAG, "The local profile client is unregistered, waiting for the supervisor's policy grant")
                         try {
                             if (policyGranted.await(15, TimeUnit.SECONDS) && canFinish(context)) {
@@ -108,7 +121,7 @@ class SupervisionTokenProvider : ContentProvider() {
 
         @Synchronized
         override fun close() {
-            active.compareAndSet(reference, null)
+            activeSession.compareAndSet(reference, null)
             closed.countDown()
             policyGranted.countDown()
         }
@@ -116,15 +129,19 @@ class SupervisionTokenProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         if (Binder.getCallingUid() != Process.myUid() || !isSetupScope(method)) return null
-        val session = active.get()?.get() ?: return null
+        val session = activeSession.get()?.get() ?: return null
         if (arg != session.account.name) return null
         val context = context ?: return null
         if (requiresProfileOwner(method) && !SupervisionActivity.isProfileOwner(context)) return null
         return try {
             val response = session.request(context, method) ?: return null
             if (response.auth.isNullOrEmpty()) return bundleOf(KEY_ERROR to "NeedPermission")
-            bundleOf(KEY_ERROR to "OK", KEY_AUTHTOKEN to response.auth, "expiry" to response.expiry,
-                "grantedScopes" to response.grantedScopes)
+            bundleOf(
+                KEY_ERROR to "OK",
+                KEY_AUTHTOKEN to response.auth,
+                "expiry" to response.expiry,
+                "grantedScopes" to response.grantedScopes
+            )
         } catch (e: NotOkayException) {
             val error = e.field("Error") ?: "NetworkError"
             if (error == "UNREGISTERED_ON_API_CONSOLE") session.clientRejected = true
@@ -137,7 +154,13 @@ class SupervisionTokenProvider : ContentProvider() {
     }
 
     override fun onCreate() = true
-    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?) = null
+    override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?
+    ) = null
     override fun getType(uri: Uri) = null
     override fun insert(uri: Uri, values: ContentValues?) = null
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
@@ -150,21 +173,23 @@ class SupervisionTokenProvider : ContentProvider() {
         const val POLICY = "$ACCOUNT_CHECK https://www.googleapis.com/auth/kid.family"
         const val MANAGEMENT = "$POLICY https://www.googleapis.com/auth/kid.management.bootstrap"
         const val FAMILY_LOGIN = "weblogin:url=https://families.google.com&url=https://families.youtube.com"
-        private val policyScopes = POLICY.removePrefix("oauth2:").split(' ').toSet()
-        private val active = AtomicReference<WeakReference<Session>?>()
 
+        private val policyScopes = POLICY.removePrefix("oauth2:").split(' ').toSet()
+        private val activeSession = AtomicReference<WeakReference<Session>?>()
         private val errorName = Regex("[A-Za-z][A-Za-z0-9_]{0,63}")
 
         private fun NotOkayException.field(key: String) =
             message?.authErrorField(key)?.takeIf(errorName::matches)
 
         @JvmStatic
-        fun isSetupScope(scope: String): Boolean = scope == BOOTSTRAP || scope == FAMILY_LOGIN || requiresProfileOwner(scope)
+        fun isSetupScope(scope: String): Boolean =
+            scope == BOOTSTRAP || scope == FAMILY_LOGIN || requiresProfileOwner(scope)
 
         @JvmStatic
-        fun requiresProfileOwner(scope: String): Boolean = scope == POLICY || scope == MANAGEMENT || scope == ACCOUNT_CHECK
+        fun requiresProfileOwner(scope: String): Boolean =
+            scope == POLICY || scope == MANAGEMENT || scope == ACCOUNT_CHECK
 
-        internal fun isActive(account: Account) = active.get()?.get()?.account == account
+        internal fun isActive(account: Account): Boolean = activeSession.get()?.get()?.account == account
 
         @JvmStatic
         fun request(context: Context, account: Account, scope: String): Bundle? {

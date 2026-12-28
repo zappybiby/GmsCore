@@ -10,38 +10,37 @@ import android.accounts.Account;
 import android.accounts.AccountAuthenticatorResponse;
 import android.accounts.AccountManager;
 import android.accounts.NetworkErrorException;
-import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
-import android.net.Uri;
 import android.os.Bundle;
 import android.util.Base64;
 import android.util.Log;
 
 import com.google.android.gms.common.internal.CertData;
+
 import org.microg.gms.accountaction.ErrorResolverKt;
 import org.microg.gms.accountaction.Reauthenticate;
 import org.microg.gms.accountaction.Resolution;
 import org.microg.gms.accountaction.SupervisionActivity;
 import org.microg.gms.accountaction.SupervisionRequiredException;
-import org.microg.gms.auth.*;
+import org.microg.gms.auth.AskPackageOverrideActivity;
+import org.microg.gms.auth.AskPermissionActivity;
+import org.microg.gms.auth.AuthConstants;
+import org.microg.gms.auth.AuthManager;
+import org.microg.gms.auth.AuthResponse;
 import org.microg.gms.auth.login.LoginActivity;
 import org.microg.gms.common.NotOkayException;
 import org.microg.gms.common.PackageUtils;
-import org.microg.gms.auth.AuthResponse;
 import org.microg.gms.ui.UnpackingRedirectActivity;
 import org.microg.gms.utils.PackageManagerUtilsKt;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
-import java.util.UUID;
 
 import static android.accounts.AccountManager.*;
 import static android.os.Build.VERSION.SDK_INT;
 import static org.microg.gms.auth.AskPermissionActivity.EXTRA_FROM_ACCOUNT_MANAGER;
-
-import androidx.core.app.PendingIntentCompat;
 
 public class AccountAuthenticator extends AbstractAccountAuthenticator {
     private static final String TAG = "GmsAuthenticator";
@@ -181,10 +180,10 @@ public class AccountAuthenticator extends AbstractAccountAuthenticator {
                 return result;
             }
         } catch (SupervisionRequiredException e) {
-            Intent recovery = SupervisionActivity.createIntent(context, account);
-            recovery.putExtra(KEY_ACCOUNT_AUTHENTICATOR_RESPONSE, response);
+            Intent intent = SupervisionActivity.createIntent(context, account);
+            intent.putExtra(KEY_ACCOUNT_AUTHENTICATOR_RESPONSE, response);
             Bundle result = new Bundle();
-            result.putParcelable(KEY_INTENT, UnpackingRedirectActivity.exposeUniqueIntent(context, recovery));
+            result.putParcelable(KEY_INTENT, UnpackingRedirectActivity.exposeUniqueIntent(context, intent));
             return result;
         } catch (ReauthenticationRequiredException e) {
             Log.w(TAG, "Re-authentication required for account " + account.name, e);

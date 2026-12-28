@@ -59,18 +59,11 @@ fun Context.sendAccountActionNotification(account: Account, action: UserSatisfyR
 
 @RequiresApi(21)
 fun Context.sendAccountActionNotification(account: Account, target: Intent) {
-
     registerAccountNotificationChannel()
 
-    val intent: PendingIntent? = target.let {
-        PendingIntentCompat.getActivity(
-            this,
-            account.hashCode(),
-            it,
-            PendingIntent.FLAG_CANCEL_CURRENT,
-            false
-        )
-    }
+    val pendingIntent = PendingIntentCompat.getActivity(
+        this, account.hashCode(), target, PendingIntent.FLAG_CANCEL_CURRENT, false
+    )
 
     val notification: Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
@@ -81,7 +74,7 @@ fun Context.sendAccountActionNotification(account: Account, target: Intent) {
             .setContentText(getString(R.string.auth_action_notification_content))
             .setSubText(account.name)
             .setOnlyAlertOnce(true)
-            .setContentIntent(intent)
+            .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .build()
 
@@ -90,7 +83,6 @@ fun Context.sendAccountActionNotification(account: Account, target: Intent) {
     ) {
         NotificationManagerCompat.from(this).notify(account.hashCode(), notification)
     }
-
 }
 
 fun Context.registerAccountNotificationChannel() {

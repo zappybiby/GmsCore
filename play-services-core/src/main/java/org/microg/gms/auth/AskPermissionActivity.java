@@ -61,7 +61,8 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
     public static final String EXTRA_CONSENT_DATA = "consent_data";
 
     private static final String TAG = "GmsAuthAskPermission";
-    private static final int REQUEST_SUPERVISION = 1;
+    private static final int REQUEST_CODE_SUPERVISION = 1;
+
     private AuthManager authManager;
     private IntentData data;
 
@@ -174,7 +175,7 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
         requestToken(false);
     }
 
-    private void requestToken(boolean afterSetup) {
+    private void requestToken(boolean isSupervisionRetry) {
         new Thread(() -> {
             Bundle result = null;
             try {
@@ -187,10 +188,11 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
                 result.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, true);
             } catch (SupervisionRequiredException e) {
                 runOnUiThread(() -> {
-                    if (afterSetup) {
+                    if (isSupervisionRetry) {
                         onDeny();
                     } else {
-                        startActivityForResult(SupervisionActivity.createIntent(this, data.account), REQUEST_SUPERVISION);
+                        startActivityForResult(SupervisionActivity.createIntent(this, data.account),
+                                REQUEST_CODE_SUPERVISION);
                     }
                 });
                 return;
@@ -199,7 +201,8 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
             }
             final Bundle finalResult = result;
             runOnUiThread(() -> {
-                if (afterSetup && (finalResult == null || finalResult.getString(KEY_AUTHTOKEN, "").isEmpty())) {
+                if (isSupervisionRetry
+                        && (finalResult == null || finalResult.getString(KEY_AUTHTOKEN, "").isEmpty())) {
                     onDeny();
                     return;
                 }
@@ -217,9 +220,12 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST_SUPERVISION) {
-            if (resultCode == RESULT_OK) requestToken(true);
-            else onDeny();
+        if (requestCode == REQUEST_CODE_SUPERVISION) {
+            if (resultCode == RESULT_OK) {
+                requestToken(true);
+            } else {
+                onDeny();
+            }
         }
     }
 

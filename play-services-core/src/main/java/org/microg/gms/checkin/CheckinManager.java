@@ -22,13 +22,13 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.util.Log;
 
+import org.microg.gms.accountaction.PendingSupervision;
 import org.microg.gms.auth.AuthConstants;
 import org.microg.gms.auth.AuthRequest;
 import org.microg.gms.common.Constants;
 import org.microg.gms.common.DeviceConfiguration;
 import org.microg.gms.common.Utils;
 import org.microg.gms.gservices.GServices;
-import org.microg.gms.accountaction.PendingSupervision;
 import org.microg.gms.settings.SettingsContract;
 
 import java.io.IOException;

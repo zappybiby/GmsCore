@@ -28,19 +28,10 @@ const val DEVICE_MANAGEMENT_SCREENLOCK_REQUIRED = "DeviceManagementScreenlockReq
  */
 const val DEVICE_MANAGEMENT_REQUIRED = "DeviceManagementRequired"
 
+/**
+ * The account requires a device manager. The accompanying reason identifies which one.
+ */
 const val THIRD_PARTY_DEVICE_MANAGEMENT_REQUIRED = "ThirdPartyDeviceManagementRequired"
-
-class SupervisionRequiredException : IOException(THIRD_PARTY_DEVICE_MANAGEMENT_REQUIRED)
-
-fun isSupervisionRequired(status: String?, reason: String?) =
-    status == THIRD_PARTY_DEVICE_MANAGEMENT_REQUIRED && reason == "SupervisionDM"
-
-internal fun String.authErrorField(key: String): String? =
-    lineSequence().singleOrNull { it.startsWith("$key=") }?.substringAfter('=')
-
-// Other device managers use the same Error value. Only the ErrorCode identifies Family Link.
-fun isSupervisionRequired(message: String?) = message != null &&
-    isSupervisionRequired(message.authErrorField("Error"), message.authErrorField("ErrorCode"))
 
 /**
  * Indicates that the user is using an enterprise account that is set up to use Advanced
@@ -58,6 +49,18 @@ const val BAD_AUTHENTICATION = "BadAuthentication"
 const val SERVER_ERROR = "Error 500"
 
 const val TAG = "GmsAccountErrorResolve"
+
+class SupervisionRequiredException : IOException(THIRD_PARTY_DEVICE_MANAGEMENT_REQUIRED)
+
+internal fun String.authErrorField(key: String): String? =
+    lineSequence().singleOrNull { it.startsWith("$key=") }?.substringAfter('=')
+
+// Sign-in returns DmStatus and DmReason. A token request reports the same pair as Error and ErrorCode.
+fun isSupervisionRequired(status: String?, reason: String?): Boolean =
+    status == THIRD_PARTY_DEVICE_MANAGEMENT_REQUIRED && reason == "SupervisionDM"
+
+fun isSupervisionRequired(message: String?): Boolean =
+    message != null && isSupervisionRequired(message.authErrorField("Error"), message.authErrorField("ErrorCode"))
 
 /**
  * @return `null` if it is unknown how to resolve the problem, an

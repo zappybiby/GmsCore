@@ -725,8 +725,8 @@
         <activity
             android:name="org.microg.gms.accountaction.SupervisionActivity"
             android:configChanges="keyboardHidden|keyboard|orientation|screenSize"
-            android:exported="false"
             android:excludeFromRecents="true"
+            android:exported="false"
             android:process=":ui"
             android:theme="@style/Theme.AppCompat.DayNight.Dialog" />
 

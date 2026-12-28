@@ -14,6 +14,7 @@ import android.net.Uri;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+
 import org.microg.gms.accountaction.ErrorResolverKt;
 import org.microg.gms.accountaction.PendingSupervision;
 import org.microg.gms.accountaction.Resolution;
@@ -321,8 +322,10 @@ public class AuthManager {
 
     @NonNull
     public AuthResponse requestAuth(boolean legacy) throws IOException {
-        if (PendingSupervision.isPending(getAccountManager(), getAccount()) &&
-                !(AuthConstants.SCOPE_GET_ACCOUNT_ID.equals(service) && SupervisionActivity.isSupervisor(context, packageName))) {
+        // Family Link needs the account ID before it can set up supervision.
+        if (PendingSupervision.isPending(getAccountManager(), getAccount())
+                && !(AuthConstants.SCOPE_GET_ACCOUNT_ID.equals(service)
+                    && SupervisionActivity.isSupervisor(context, packageName))) {
             throw new SupervisionRequiredException();
         }
         if (service.equals(AuthConstants.SCOPE_GET_ACCOUNT_ID)) {
@@ -353,14 +356,18 @@ public class AuthManager {
         return response;
     }
 
-    // During sign-in the new credential is not yet in AccountManager. Never use a cached token here.
+    // A cached profile token cannot tell us whether Google still requires supervision.
     public static AuthResponse requestLoginProfile(Context context, Account account, String token) throws IOException {
-        AuthManager manager = new AuthManager(context, account.name, Constants.GMS_PACKAGE_NAME, PeopleManager.USERINFO_SCOPE);
+        AuthManager manager = new AuthManager(context, account.name, Constants.GMS_PACKAGE_NAME,
+                PeopleManager.USERINFO_SCOPE);
         return manager.buildRequest(false, token, true).getResponse();
     }
 
-    public static AuthResponse requestSupervisionToken(Context context, Account account, String token, String scope) throws IOException {
-        if (!SupervisionTokenProvider.isSetupScope(scope)) throw new IllegalArgumentException("Unknown supervision scope");
+    public static AuthResponse requestSupervisionToken(Context context, Account account, String token, String scope)
+            throws IOException {
+        if (!SupervisionTokenProvider.isSetupScope(scope)) {
+            throw new IllegalArgumentException("Unknown supervision scope");
+        }
         AuthManager manager = new AuthManager(context, account.name, SupervisionActivity.SUPERVISION_PACKAGE, scope);
         manager.setOauth2Foreground("1");
         return manager.buildRequest(false, token, true).getResponse();

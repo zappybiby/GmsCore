@@ -20,7 +20,6 @@ import android.accounts.Account;
 import android.accounts.AccountAuthenticatorResponse;
 import android.accounts.AccountManager;
 import android.annotation.SuppressLint;
-import android.annotation.TargetApi;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
@@ -104,7 +103,7 @@ public class LoginActivity extends AssistantActivity {
     private static final String PERMISSION_UPDATE_ACCOUNT = "com.google.android.gms.auth.permission.GOOGLE_ACCOUNT_CHANGE";
     private static final int REQUEST_CODE_SIGNUP = 1001;
 
-    private final SupervisionSetup supervision = new SupervisionSetup(this);
+    private final SupervisionSetup supervisionSetup = new SupervisionSetup(this);
     private final FidoHandler fidoHandler = new FidoHandler(this);
     private final DroidGuardHandler dgHandler = new DroidGuardHandler(this);
 
@@ -124,7 +123,9 @@ public class LoginActivity extends AssistantActivity {
         super.onCreate(savedInstanceState);
         accountType = AuthConstants.DEFAULT_ACCOUNT_TYPE;
         accountManager = AccountManager.get(LoginActivity.this);
-        if (SDK_INT >= 26) PendingSupervision.removeInterrupted(accountManager);
+        if (SDK_INT >= 26) {
+            PendingSupervision.removeInterrupted(accountManager);
+        }
         inputMethodManager = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         webView = createWebView(this);
         webView.addJavascriptInterface(new JsBridge(), "mm");
@@ -356,8 +357,9 @@ public class LoginActivity extends AssistantActivity {
                     public void onResponse(AuthResponse response) {
                         Account account = new Account(response.email, accountType);
                         if (SupervisionSetup.isRequired(LoginActivity.this, account, response)) {
-                            runOnUiThread(() -> supervision.start(account, response, reAuthAccount,
-                                    () -> saveAccount(account, response, true), LoginActivity.this::loginCanceled));
+                            runOnUiThread(() -> supervisionSetup.start(account, response, reAuthAccount,
+                                    () -> saveAccount(account, response, true),
+                                    LoginActivity.this::loginCanceled));
                         } else if (isReAuth && reAuthAccount != null && reAuthAccount.name.equals(account.name)) {
                             accountManager.removeAccount(account, future -> saveAccount(account, response), null);
                         } else {
@@ -381,8 +383,8 @@ public class LoginActivity extends AssistantActivity {
         saveAccount(account, response, false);
     }
 
-    private void saveAccount(Account account, AuthResponse response, boolean alreadyAdded) {
-        if (alreadyAdded || accountManager.addAccountExplicitly(account, response.token, null)) {
+    private void saveAccount(Account account, AuthResponse response, boolean accountAlreadyAdded) {
+        if (accountAlreadyAdded || accountManager.addAccountExplicitly(account, response.token, null)) {
             accountManager.setAuthToken(account, "SID", response.Sid);
             accountManager.setAuthToken(account, "LSID", response.LSid);
             accountManager.setUserData(account, "flags", "1");

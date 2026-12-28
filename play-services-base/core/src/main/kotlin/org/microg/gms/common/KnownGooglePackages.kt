@@ -191,7 +191,7 @@ private val KNOWN_GOOGLE_PACKAGES = mapOf(
         setOf(ACCOUNT, AUTH, OWNER)
     ),
 
-    // The Android supervisor reads android_id through GServices during enrollment.
+    // Family Link reads android_id from GServices before it becomes the profile owner.
     Pair(FAMILY_LINK_SUPERVISOR, emptySet()),
 
     // Google Kids home

@@ -32,7 +32,9 @@ enum class Requirement {
  */
 data object Reauthenticate : Resolution()
 
-/** The server requires Family Link to supervise this device before issuing a token. */
+/**
+ * A parent must finish Family Link setup on this device before the token request can be retried.
+ */
 data object SupervisionRequired : Resolution()
 
 /**
