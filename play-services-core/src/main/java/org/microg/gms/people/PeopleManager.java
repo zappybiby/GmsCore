@@ -127,14 +127,9 @@ public class PeopleManager {
     }
 
     public static String loadUserInfo(Context context, Account account) {
-        return loadUserInfo(context, account, getUserInfoAuthKey(context, account));
-    }
-
-    public static String loadUserInfo(Context context, Account account, String authKey) {
-        if (authKey == null || authKey.isEmpty()) return null;
         try {
             URLConnection conn = new URL(USERINFO_URL).openConnection();
-            conn.addRequestProperty("Authorization", "Bearer " + authKey);
+            conn.addRequestProperty("Authorization", "Bearer " + getUserInfoAuthKey(context, account));
             conn.setDoInput(true);
             byte[] bytes = Utils.readStreamToEnd(conn.getInputStream());
             JSONObject info = new JSONObject(new String(bytes));

@@ -8,6 +8,7 @@ package org.microg.gms.accountaction
 import android.accounts.Account
 import android.accounts.AccountAuthenticatorResponse
 import android.accounts.AccountManager
+import android.app.Activity
 import android.app.admin.DevicePolicyManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
@@ -21,144 +22,47 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.ByteString.Companion.decodeHex
+import org.microg.gms.auth.AuthManager
+import org.microg.gms.auth.AuthResponse
 import org.microg.gms.common.FAMILY_LINK_SUPERVISOR
+import org.microg.gms.common.NotOkayException
 import java.io.IOException
 
-/** Recovery for accounts that were already on the device when Google required supervision. */
+/** Resolve a token request for an account that is already on the device. */
 class SupervisionActivity : AppCompatActivity() {
-    private val account by lazy { IntentCompat.getParcelableExtra(intent, EXTRA_ACCOUNT, Account::class.java) }
+    private val setup = SupervisionSetup(this)
     private val response by lazy {
         IntentCompat.getParcelableExtra(intent, AccountManager.KEY_ACCOUNT_AUTHENTICATOR_RESPONSE, AccountAuthenticatorResponse::class.java)
-    }
-    private var session: SupervisionTokenProvider.Session? = null
-    private var failure = 0
-    private var verifying = false
-    private var clientRejected = false
-
-    private val setup = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        clientRejected = session?.clientRejected == true
-        val account = account
-        if (it.resultCode != RESULT_OK || account == null) {
-            finish()
-        } else {
-            verify(account)
-        }
-    }
-
-    private fun verify(account: Account) {
-        if (session == null && !beginSession(account)) return showFailure(R.string.auth_supervision_incomplete)
-        val verifyingSession = session ?: return
-        verifyingSession.onSetupResult()
-        verifying = true
-        lifecycleScope.launch {
-            // The activity result alone does not mean that Google accepted the device.
-            val verified = withContext(Dispatchers.IO) {
-                try {
-                    verifyingSession.verify(this@SupervisionActivity) != null
-                } catch (_: IOException) {
-                    false
-                }
-            }
-            verifying = false
-            clientRejected = clientRejected || verifyingSession.clientRejected
-            closeSession()
-            if (isFinishing) return@launch
-            if (verified) {
-                cancelAccountNotificationChannel(account)
-                setResult(RESULT_OK)
-                // Ask Android to repeat the original request with the original caller's permissions.
-                response?.onResult(Bundle().apply { putBoolean("retry", true) })
-                super.finish()
-            } else {
-                showFailure(if (clientRejected) R.string.auth_supervision_client_rejected else R.string.auth_supervision_incomplete)
-            }
-        }
-    }
-
-    private fun beginSession(account: Account): Boolean {
-        val token = AccountManager.get(this).getPassword(account) ?: return false
-        val next = SupervisionTokenProvider.Session(account, token)
-        if (!next.begin()) return false
-        session = next
-        return true
-    }
-
-    private fun closeSession() {
-        session?.close()
-        session = null
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putBoolean("waiting", session != null)
-        outState.putBoolean("verifying", verifying)
-        outState.putBoolean("clientRejected", clientRejected)
-        outState.putInt("failure", failure)
-    }
-
-    override fun onDestroy() {
-        closeSession()
-        super.onDestroy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val account = account ?: return finish()
-        clientRejected = savedInstanceState?.getBoolean("clientRejected") == true
-        val message = savedInstanceState?.getInt("failure") ?: 0
-        if (message != 0) return showFailure(message)
-        if (savedInstanceState?.getBoolean("verifying") == true) return verify(account)
-        if (getSetupIntent(this, account, false) == null) {
-            showFailure(R.string.auth_supervision_unavailable)
-            return
-        }
-        if (!AccountManager.get(this).getAccountsByType(account.type).contentEquals(arrayOf(account))) {
-            return showFailure(R.string.auth_supervision_single_account)
-        }
-        if (savedInstanceState?.getBoolean("waiting") == true) {
-            if (!beginSession(account)) showFailure(R.string.auth_supervision_incomplete)
-            return
-        }
+        val account = IntentCompat.getParcelableExtra(intent, EXTRA_ACCOUNT, Account::class.java) ?: return finish()
         AlertDialog.Builder(this)
             .setTitle(R.string.auth_supervision_title)
             .setMessage(getString(R.string.auth_supervision_message, account.name))
             .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
             .setOnCancelListener { finish() }
             .setPositiveButton(R.string.auth_supervision_setup) { _, _ ->
-                val target = getSetupIntent(this, account, false)
-                if (target == null || !beginSession(account)) {
-                    showFailure(R.string.auth_supervision_unavailable)
-                    return@setPositiveButton
-                }
-                try {
-                    setup.launch(target)
-                } catch (_: ActivityNotFoundException) {
-                    showFailure(R.string.auth_supervision_unavailable)
-                } catch (_: SecurityException) {
-                    showFailure(R.string.auth_supervision_unavailable)
-                }
+                setup.start(account, null, account, {
+                    cancelAccountNotificationChannel(account)
+                    // Android retries with the original caller's permissions.
+                    response?.onResult(Bundle().apply { putBoolean("retry", true) })
+                    setResult(RESULT_OK)
+                    super.finish()
+                }, ::finish)
             }.show()
     }
 
-    private fun showFailure(message: Int) {
-        closeSession()
-        failure = message
-        AlertDialog.Builder(this)
-            .setTitle(R.string.auth_supervision_title)
-            .setMessage(message)
-            .setPositiveButton(android.R.string.ok) { _, _ -> finish() }
-            .setOnCancelListener { finish() }
-            .show()
-    }
-
     override fun finish() {
-        closeSession()
         if (!isFinishing) response?.onError(AccountManager.ERROR_CODE_CANCELED, "Supervision setup canceled")
         super.finish()
     }
@@ -244,6 +148,129 @@ class SupervisionActivity : AppCompatActivity() {
                 .putExtra("flow", if (addingAccount) FLOW_ADD_ACCOUNT else FLOW_GET_TOKEN)
                 .putExtra("ui_parameters", Bundle.EMPTY)
                 .putExtra("options", Bundle.EMPTY)
+        }
+    }
+}
+
+/** Both adding an account and recovering a rejected token require the same parent review. */
+class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecycleObserver {
+    private var session: SupervisionTokenProvider.Session? = null
+    private var pending: PendingSupervision? = null
+    private var onConfirmed: Runnable? = null
+    private var onCanceled: Runnable? = null
+
+    private val setup = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val current = session ?: return@registerForActivityResult
+        if (it.resultCode != Activity.RESULT_OK) return@registerForActivityResult cancel()
+        current.onSetupResult()
+        verify(current)
+    }
+
+    fun start(account: Account, login: AuthResponse?, existing: Account?, onSuccess: Runnable, onCancel: Runnable) {
+        if (activity.isFinishing || activity.isDestroyed || session != null) return
+        onCanceled = onCancel
+        val target = SupervisionActivity.getSetupIntent(activity, account, login != null)
+        if (SDK_INT < 28 || target == null) return fail(R.string.auth_supervision_unavailable)
+        val manager = AccountManager.get(activity)
+        val accounts = manager.getAccountsByType(account.type)
+        if (accounts.any { it != account || it != existing }) return fail(R.string.auth_supervision_single_account)
+        val token = if (login == null) manager.getPassword(account) else login.token
+        if (token.isNullOrEmpty()) return fail(R.string.auth_supervision_incomplete)
+
+        val current = SupervisionTokenProvider.Session(account, token)
+        if (!current.begin()) return fail(R.string.auth_supervision_incomplete)
+        session = current
+        activity.lifecycle.addObserver(this)
+        if (login != null && existing != account) {
+            val entry = PendingSupervision(manager, account)
+            if (login.accountId.isNullOrEmpty() || !login.hasSupervisionService() ||
+                !entry.begin(login.services, login.accountId)) return fail(R.string.auth_supervision_incomplete)
+            pending = entry
+        }
+        onConfirmed = Runnable {
+            if (account !in manager.getAccountsByType(account.type)) return@Runnable fail(R.string.auth_supervision_incomplete)
+            if (pending != null) {
+                if (pending?.finish(token) != true) return@Runnable fail(R.string.auth_supervision_incomplete)
+            } else if (login != null) {
+                manager.setPassword(account, token)
+            }
+            close()
+            onSuccess.run()
+        }
+        try {
+            setup.launch(target)
+        } catch (_: ActivityNotFoundException) {
+            fail(R.string.auth_supervision_unavailable)
+        } catch (_: SecurityException) {
+            fail(R.string.auth_supervision_unavailable)
+        }
+    }
+
+    private fun verify(current: SupervisionTokenProvider.Session) {
+        activity.lifecycleScope.launch {
+            val confirmed = withContext(Dispatchers.IO) {
+                try {
+                    current.verify(activity) != null
+                } catch (_: IOException) {
+                    false
+                }
+            }
+            if (activity.isFinishing || session !== current) return@launch
+            when {
+                confirmed -> onConfirmed?.run()
+                current.clientRejected -> fail(R.string.auth_supervision_client_rejected)
+                else -> AlertDialog.Builder(activity)
+                    .setTitle(R.string.auth_supervision_title)
+                    .setMessage(R.string.auth_supervision_incomplete)
+                    .setPositiveButton(R.string.family_management_retry) { _, _ -> verify(current) }
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> cancel() }
+                    .setOnCancelListener { cancel() }
+                    .show()
+            }
+        }
+    }
+
+    private fun fail(message: Int) {
+        close()
+        AlertDialog.Builder(activity)
+            .setTitle(R.string.auth_supervision_title)
+            .setMessage(message)
+            .setPositiveButton(android.R.string.ok) { _, _ -> cancel() }
+            .setOnCancelListener { cancel() }
+            .show()
+    }
+
+    private fun cancel() {
+        close()
+        onCanceled?.run()
+        onCanceled = null
+    }
+
+    private fun close() {
+        activity.lifecycle.removeObserver(this)
+        session?.close()
+        session = null
+        if (SDK_INT >= 22) pending?.cancel()
+        pending = null
+        onConfirmed = null
+    }
+
+    override fun onDestroy(owner: LifecycleOwner) = close()
+
+    companion object {
+        private fun AuthResponse.hasSupervisionService() = services?.split(',')?.contains("usm") == true
+
+        @JvmStatic
+        fun isRequired(context: Context, account: Account, login: AuthResponse): Boolean {
+            if (isSupervisionRequired(login.dmStatus, login.dmReason)) return true
+            if (!login.hasSupervisionService() || login.token.isNullOrEmpty()) return false
+            // The service alone does not mean Google requires enrollment on this device.
+            return try {
+                AuthManager.requestLoginProfile(context, account, login.token)
+                false
+            } catch (e: IOException) {
+                e is NotOkayException && isSupervisionRequired(e.message)
+            }
         }
     }
 }

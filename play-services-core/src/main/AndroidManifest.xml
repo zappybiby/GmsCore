@@ -723,6 +723,7 @@
 
         <activity
             android:name="org.microg.gms.accountaction.SupervisionActivity"
+            android:configChanges="keyboardHidden|keyboard|orientation|screenSize"
             android:exported="false"
             android:excludeFromRecents="true"
             android:process=":ui"
