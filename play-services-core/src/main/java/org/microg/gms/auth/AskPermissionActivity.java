@@ -187,15 +187,11 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
                 result.putString(KEY_ANDROID_PACKAGE_NAME, data.packageName);
                 result.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, true);
             } catch (SupervisionRequiredException e) {
-                runOnUiThread(() -> {
-                    if (isSupervisionRetry) {
-                        onDeny();
-                    } else {
-                        startActivityForResult(SupervisionActivity.createIntent(this, data.account),
-                                REQUEST_CODE_SUPERVISION);
-                    }
-                });
-                return;
+                if (!isSupervisionRetry) {
+                    runOnUiThread(() -> startActivityForResult(SupervisionActivity.createIntent(this, data.account),
+                            REQUEST_CODE_SUPERVISION));
+                    return;
+                }
             } catch (IOException e) {
                 Log.w(TAG, e);
             }
@@ -203,7 +199,9 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
             runOnUiThread(() -> {
                 if (isSupervisionRetry
                         && (finalResult == null || finalResult.getString(KEY_AUTHTOKEN, "").isEmpty())) {
-                    onDeny();
+                    // Family Link may still be applying supervision. Keep the user's permission decision.
+                    setResult(RESULT_CANCELED);
+                    finish();
                     return;
                 }
                 Intent resultIntent = new Intent();

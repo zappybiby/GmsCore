@@ -72,7 +72,7 @@ class PendingSupervision(private val manager: AccountManager, private val accoun
         @JvmStatic
         fun removeInterrupted(manager: AccountManager) {
             for (account in manager.getAccountsByType(AuthConstants.DEFAULT_ACCOUNT_TYPE)) {
-                if (!isPending(manager, account)) continue
+                if (!isPending(manager, account) || SupervisionTokenProvider.isActive(account)) continue
                 if (manager.getPassword(account) == null) {
                     manager.removeAccountExplicitly(account)
                 } else {

@@ -24,11 +24,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.R
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okio.ByteString.Companion.decodeHex
 import org.microg.gms.auth.AuthConstants
 import org.microg.gms.auth.AuthManager
@@ -36,7 +32,6 @@ import org.microg.gms.auth.AuthResponse
 import org.microg.gms.common.Constants
 import org.microg.gms.common.FAMILY_LINK_SUPERVISOR
 import org.microg.gms.common.NotOkayException
-import org.microg.gms.people.PeopleManager
 import org.microg.gms.ui.buildAlertDialog
 import java.io.IOException
 
@@ -198,15 +193,13 @@ class SupervisionActivity : AppCompatActivity() {
 class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecycleObserver {
     private var session: SupervisionTokenProvider.Session? = null
     private var pendingAccount: PendingSupervision? = null
-    private var onConfirmed: ((SupervisionTokenProvider.Confirmation) -> Unit)? = null
+    private var onApproved: (() -> Unit)? = null
     private var onCanceled: Runnable? = null
 
     private val setupLauncher =
         activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val current = session ?: return@registerForActivityResult activity.finish()
-            if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult cancel()
-            current.onSetupResult()
-            verify(current)
+            val approve = onApproved ?: return@registerForActivityResult activity.finish()
+            if (result.resultCode == Activity.RESULT_OK) approve() else cancel()
         }
 
     fun start(account: Account, login: AuthResponse?, existing: Account?, onSuccess: Runnable, onCancel: Runnable) {
@@ -238,25 +231,21 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
             pendingAccount = pending
         }
 
-        onConfirmed = confirm@{ result ->
+        onApproved = approve@{
             if (accountManager.getAccountsByType(account.type).singleOrNull() != account ||
                 !SupervisionActivity.isProfileOwner(activity)
             ) {
-                return@confirm fail(R.string.auth_supervision_incomplete)
+                return@approve fail(R.string.auth_supervision_incomplete)
             }
             val pending = pendingAccount
             if (pending != null) {
-                if (!pending.finish(token)) return@confirm fail(R.string.auth_supervision_incomplete)
+                if (!pending.finish(token)) return@approve fail(R.string.auth_supervision_incomplete)
                 pendingAccount = null
             } else if (login != null) {
                 accountManager.setPassword(account, token)
             }
-            close()
+            close(approved = true)
             onCanceled = null
-            if (login != null && result.profile != null) {
-                AuthManager(activity, account.name, Constants.GMS_PACKAGE_NAME, PeopleManager.USERINFO_SCOPE)
-                    .storeResponse(result.profile)
-            }
             onSuccess.run()
         }
 
@@ -266,30 +255,6 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
             fail(R.string.auth_supervision_unavailable)
         } catch (_: SecurityException) {
             fail(R.string.auth_supervision_unavailable)
-        }
-    }
-
-    private fun verify(current: SupervisionTokenProvider.Session) {
-        activity.lifecycleScope.launch {
-            val confirmed = withContext(Dispatchers.IO) {
-                try {
-                    current.verify(activity)
-                } catch (_: IOException) {
-                    null
-                }
-            }
-            if (activity.isFinishing || session !== current) return@launch
-            when {
-                confirmed != null -> onConfirmed?.invoke(confirmed)
-                current.clientRejected -> fail(R.string.auth_supervision_client_rejected)
-                else -> activity.buildAlertDialog()
-                    .setTitle(R.string.auth_supervision_title)
-                    .setMessage(R.string.auth_supervision_incomplete)
-                    .setPositiveButton(R.string.family_management_retry) { _, _ -> verify(current) }
-                    .setNegativeButton(android.R.string.cancel) { _, _ -> cancel() }
-                    .setOnCancelListener { cancel() }
-                    .show()
-            }
         }
     }
 
@@ -309,13 +274,13 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
         onCanceled = null
     }
 
-    private fun close() {
+    private fun close(approved: Boolean = false) {
         activity.lifecycle.removeObserver(this)
-        session?.close()
+        if (approved) session?.finish() else session?.close()
         session = null
         if (SDK_INT >= 22) pendingAccount?.cancel()
         pendingAccount = null
-        onConfirmed = null
+        onApproved = null
     }
 
     override fun onDestroy(owner: LifecycleOwner) = close()

@@ -46,7 +46,6 @@ This can take a couple of minutes."</string>
     <string name="auth_supervision_message">Google requires a parent to set up supervision on this device for <xliff:g example="account@example.com">%1$s</xliff:g>.</string>
     <string name="auth_supervision_unavailable">Google requires Family Link supervision for this account. No compatible parental controls service is available on this device.</string>
     <string name="auth_supervision_incomplete">Google could not confirm Family Link supervision on this device. Sign-in is incomplete.</string>
-    <string name="auth_supervision_client_rejected">Google did not recognize the Family Link setup client on this device. Sign-in is incomplete.</string>
     <string name="auth_supervision_setup">Set up supervision</string>
     <string name="auth_supervision_services">Services for Family Link</string>
     <string name="auth_supervision_review">Family Link uses device registration and Cloud Messaging to apply parental controls for <xliff:g example="account@example.com">%1$s</xliff:g> on this device.</string>
