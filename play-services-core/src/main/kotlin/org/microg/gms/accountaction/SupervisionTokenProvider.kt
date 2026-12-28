@@ -15,6 +15,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.Process
 import android.util.Log
+import androidx.core.net.toUri
 import androidx.core.os.bundleOf
 import org.microg.gms.auth.AuthManager
 import org.microg.gms.auth.AuthManagerServiceImpl.KEY_ERROR
@@ -117,31 +118,20 @@ class SupervisionTokenProvider : ContentProvider() {
         if (Binder.getCallingUid() != Process.myUid() || !isSetupScope(method)) return null
         val session = active.get()?.get() ?: return null
         if (arg != session.account.name) return null
-        val purpose = when (method) {
-            BOOTSTRAP -> "bootstrap"
-            MANAGEMENT, ACCOUNT_CHECK, POLICY -> {
-                if (!SupervisionActivity.isProfileOwner(requireNotNull(context))) return null
-                when (method) {
-                    POLICY -> "policy"
-                    MANAGEMENT -> "device management"
-                    else -> "account check"
-                }
-            }
-            else -> "web login"
-        }
+        val context = context ?: return null
+        if (requiresProfileOwner(method) && !SupervisionActivity.isProfileOwner(context)) return null
         return try {
-            val response = session.request(requireNotNull(context), method) ?: return null
+            val response = session.request(context, method) ?: return null
             if (response.auth.isNullOrEmpty()) return bundleOf(KEY_ERROR to "NeedPermission")
-            Log.i(TAG, "Google issued a Family Link $purpose token")
             bundleOf(KEY_ERROR to "OK", KEY_AUTHTOKEN to response.auth, "expiry" to response.expiry,
                 "grantedScopes" to response.grantedScopes)
         } catch (e: NotOkayException) {
             val error = e.field("Error") ?: "NetworkError"
             if (error == "UNREGISTERED_ON_API_CONSOLE") session.clientRejected = true
-            Log.w(TAG, "Family Link $purpose failed: $error")
+            Log.w(TAG, "Family Link token request failed: $error")
             bundleOf(KEY_ERROR to error)
         } catch (_: IOException) {
-            Log.w(TAG, "Unable to request a Family Link $purpose token")
+            Log.w(TAG, "Unable to request a Family Link token")
             bundleOf(KEY_ERROR to "NetworkError")
         }
     }
@@ -178,7 +168,7 @@ class SupervisionTokenProvider : ContentProvider() {
 
         @JvmStatic
         fun request(context: Context, account: Account, scope: String): Bundle? {
-            val uri = Uri.parse("content://${context.packageName}.auth.supervision")
+            val uri = "content://${context.packageName}.auth.supervision".toUri()
             return context.contentResolver.call(uri, scope, account.name, null)
         }
     }

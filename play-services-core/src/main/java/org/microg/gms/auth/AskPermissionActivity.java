@@ -199,12 +199,16 @@ public class AskPermissionActivity extends AccountAuthenticatorActivity {
             }
             final Bundle finalResult = result;
             runOnUiThread(() -> {
+                if (afterSetup && (finalResult == null || finalResult.getString(KEY_AUTHTOKEN, "").isEmpty())) {
+                    onDeny();
+                    return;
+                }
                 Intent resultIntent = new Intent();
                 if (finalResult != null) {
                     setAccountAuthenticatorResult(finalResult);
                     resultIntent.putExtras(finalResult);
                 }
-                setResult(finalResult == null ? RESULT_CANCELED : RESULT_OK, resultIntent);
+                setResult(RESULT_OK, resultIntent);
                 finish();
             });
         }).start();

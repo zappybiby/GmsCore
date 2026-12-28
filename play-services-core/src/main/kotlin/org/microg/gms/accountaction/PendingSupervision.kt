@@ -42,9 +42,7 @@ class PendingSupervision(private val manager: AccountManager, private val accoun
     fun finish(token: String): Boolean {
         if (manager.getUserData(account, KEY_PENDING) != id || manager.getPassword(account) != null) return false
         manager.setPassword(account, token)
-        manager.setUserData(account, KEY_PENDING, null)
-        manager.setAccountVisibility(account, PACKAGE_NAME_KEY_LEGACY_VISIBLE, VISIBILITY_UNDEFINED)
-        manager.setAccountVisibility(account, PACKAGE_NAME_KEY_LEGACY_NOT_VISIBLE, VISIBILITY_UNDEFINED)
+        complete(manager, account)
         return true
     }
 
@@ -59,14 +57,22 @@ class PendingSupervision(private val manager: AccountManager, private val accoun
     companion object {
         private const val KEY_PENDING = "pendingSupervision"
 
+        // Clear the marker last so an interrupted commit can restore normal visibility on the next login.
+        @RequiresApi(26)
+        private fun complete(manager: AccountManager, account: Account) {
+            manager.setAccountVisibility(account, PACKAGE_NAME_KEY_LEGACY_VISIBLE, VISIBILITY_UNDEFINED)
+            manager.setAccountVisibility(account, PACKAGE_NAME_KEY_LEGACY_NOT_VISIBLE, VISIBILITY_UNDEFINED)
+            manager.setUserData(account, KEY_PENDING, null)
+        }
+
         // LoginActivity is singleTask. A previous UI process cannot resume without its in-memory credential.
         @RequiresApi(26)
         @JvmStatic
         fun removeInterrupted(manager: AccountManager) {
             for (account in manager.getAccountsByType(AuthConstants.DEFAULT_ACCOUNT_TYPE)) {
-                if (isPending(manager, account) && manager.getPassword(account) == null) {
-                    manager.removeAccountExplicitly(account)
-                }
+                if (!isPending(manager, account)) continue
+                if (manager.getPassword(account) == null) manager.removeAccountExplicitly(account)
+                else complete(manager, account)
             }
         }
 

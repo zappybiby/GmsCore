@@ -35,6 +35,7 @@ import org.microg.gms.auth.AuthResponse
 import org.microg.gms.common.Constants
 import org.microg.gms.common.FAMILY_LINK_SUPERVISOR
 import org.microg.gms.common.NotOkayException
+import org.microg.gms.people.PeopleManager
 import org.microg.gms.ui.buildAlertDialog
 import java.io.IOException
 
@@ -161,7 +162,7 @@ class SupervisionActivity : AppCompatActivity() {
 class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecycleObserver {
     private var session: SupervisionTokenProvider.Session? = null
     private var pending: PendingSupervision? = null
-    private var onConfirmed: Runnable? = null
+    private var onConfirmed: ((SupervisionTokenProvider.Confirmation) -> Unit)? = null
     private var onCanceled: Runnable? = null
 
     private val setup = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -193,17 +194,21 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
                 !entry.begin(login.services, login.accountId)) return fail(R.string.auth_supervision_incomplete)
             pending = entry
         }
-        onConfirmed = Runnable {
-            if (account !in manager.getAccountsByType(account.type)) return@Runnable fail(R.string.auth_supervision_incomplete)
+        onConfirmed = confirm@{ result ->
+            if (manager.getAccountsByType(account.type).singleOrNull() != account || !SupervisionActivity.isProfileOwner(activity))
+                return@confirm fail(R.string.auth_supervision_incomplete)
             val entry = pending
             if (entry != null) {
-                if (!entry.finish(token)) return@Runnable fail(R.string.auth_supervision_incomplete)
+                if (!entry.finish(token)) return@confirm fail(R.string.auth_supervision_incomplete)
                 pending = null
             } else if (login != null) {
                 manager.setPassword(account, token)
             }
             close()
             onCanceled = null
+            if (login != null && result.profile != null) {
+                AuthManager(activity, account.name, Constants.GMS_PACKAGE_NAME, PeopleManager.USERINFO_SCOPE).storeResponse(result.profile)
+            }
             onSuccess.run()
         }
         try {
@@ -219,14 +224,14 @@ class SupervisionSetup(private val activity: AppCompatActivity) : DefaultLifecyc
         activity.lifecycleScope.launch {
             val confirmed = withContext(Dispatchers.IO) {
                 try {
-                    current.verify(activity) != null
+                    current.verify(activity)
                 } catch (_: IOException) {
-                    false
+                    null
                 }
             }
             if (activity.isFinishing || session !== current) return@launch
             when {
-                confirmed -> onConfirmed?.run()
+                confirmed != null -> onConfirmed?.invoke(confirmed)
                 current.clientRejected -> fail(R.string.auth_supervision_client_rejected)
                 else -> activity.buildAlertDialog()
                     .setTitle(R.string.auth_supervision_title)
