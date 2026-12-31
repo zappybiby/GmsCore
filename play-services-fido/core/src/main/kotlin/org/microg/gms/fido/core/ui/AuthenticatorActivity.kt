@@ -274,10 +274,11 @@ class AuthenticatorActivity : AppCompatActivity(), TransportHandlerCallback {
         }
     }
 
-    fun finishWithError(errorCode: ErrorCode, errorMessage: String) {
+    fun finishWithError(errorCode: ErrorCode, errorMessage: String, userCanceled: Boolean = false) {
         Log.d(TAG, "Finish with error: $errorMessage ($errorCode)")
         finishWithCredential(
-            PublicKeyCredential.Builder().setResponse(AuthenticatorErrorResponse(errorCode, errorMessage)).build()
+            PublicKeyCredential.Builder().setResponse(AuthenticatorErrorResponse(errorCode, errorMessage)).build(),
+            userCanceled = userCanceled
         )
     }
 
@@ -323,7 +324,11 @@ class AuthenticatorActivity : AppCompatActivity(), TransportHandlerCallback {
         finishWithCredential(pkc, user)
     }
 
-    private fun finishWithCredential(publicKeyCredential: PublicKeyCredential, user: PublicKeyCredentialUserEntity? = null) {
+    private fun finishWithCredential(
+        publicKeyCredential: PublicKeyCredential,
+        user: PublicKeyCredentialUserEntity? = null,
+        userCanceled: Boolean = false
+    ) {
         val intent = Intent()
         intent.putExtra(FIDO2_KEY_CREDENTIAL_EXTRA, publicKeyCredential.serializeToBytes())
         if (source == SOURCE_HYBRID && user != null) {
@@ -332,6 +337,8 @@ class AuthenticatorActivity : AppCompatActivity(), TransportHandlerCallback {
         val response: AuthenticatorResponse = publicKeyCredential.response
         if (response is AuthenticatorErrorResponse) {
             intent.putExtra(FIDO2_KEY_ERROR_EXTRA, response.serializeToBytes())
+            // NOT_ALLOWED_ERR also covers failed validation. Keep that FIDO response intact for other callers.
+            if (userCanceled) intent.putExtra(KEY_USER_CANCELED, true)
         } else {
             intent.putExtra(FIDO2_KEY_RESPONSE_EXTRA, response.serializeToBytes())
         }
@@ -396,7 +403,7 @@ class AuthenticatorActivity : AppCompatActivity(), TransportHandlerCallback {
             // Ignoring cancellation here
         } catch (e: RequestHandlingException) {
             Log.w(TAG, e)
-            finishWithError(e.errorCode, e.message ?: e.errorCode.name)
+            finishWithError(e.errorCode, e.message ?: e.errorCode.name, e.userCanceled)
         } catch (e: MissingPinException) {
             // Redirect the user to ask for a PIN code
             navHostFragment.navController.navigate(R.id.openPinFragment)
@@ -450,6 +457,7 @@ class AuthenticatorActivity : AppCompatActivity(), TransportHandlerCallback {
         const val KEY_ALLOW_INSTANT = "allowInstant"
         const val KEY_OPTIONS = "options"
         const val KEY_USER_JSON = "userInfo"
+        const val KEY_USER_CANCELED = "userCanceled"
         const val KEY_CREDENTIAL_ID = "credential"
         const val KEY_PRESELECTED_TRANSPORT = "transport"
         val REQUIRED_EXTRAS = setOf(KEY_SOURCE, KEY_TYPE, KEY_OPTIONS)

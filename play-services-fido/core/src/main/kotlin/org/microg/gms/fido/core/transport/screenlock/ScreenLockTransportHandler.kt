@@ -49,11 +49,10 @@ class ScreenLockTransportHandler(private val activity: FragmentActivity, callbac
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    val errorMessage = when (errorCode) {
-                        BiometricPrompt.ERROR_CANCELED, BiometricPrompt.ERROR_USER_CANCELED, BiometricPrompt.ERROR_NEGATIVE_BUTTON -> "User canceled verification"
-                        else -> errString.toString()
-                    }
-                    continuation.resumeWithException(RequestHandlingException(ErrorCode.NOT_ALLOWED_ERR, errorMessage))
+                    val userCanceled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                    val message = if (userCanceled) "User canceled verification" else errString.toString()
+                    continuation.resumeWithException(RequestHandlingException(ErrorCode.NOT_ALLOWED_ERR, message, userCanceled))
                 }
             })
             val promptInfo = BiometricPrompt.PromptInfo.Builder()

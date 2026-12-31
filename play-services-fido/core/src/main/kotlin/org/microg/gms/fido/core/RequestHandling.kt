@@ -28,7 +28,12 @@ import java.security.MessageDigest
 
 private const val TAG = "Fido"
 
-class RequestHandlingException(val errorCode: ErrorCode, message: String? = null) : Exception(message)
+class RequestHandlingException(
+    val errorCode: ErrorCode,
+    message: String? = null,
+    val userCanceled: Boolean = false
+) : Exception(message)
+
 class MissingPinException(message: String? = null): Exception(message)
 class WrongPinException(message: String? = null): Exception(message)
 
