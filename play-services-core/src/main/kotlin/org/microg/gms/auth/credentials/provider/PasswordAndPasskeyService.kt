@@ -31,6 +31,7 @@ import androidx.credentials.provider.BeginCreatePublicKeyCredentialRequest
 import androidx.credentials.provider.BeginGetPublicKeyCredentialOption
 import androidx.credentials.provider.CustomCredentialEntry
 import androidx.credentials.provider.PublicKeyCredentialEntry
+import com.google.android.gms.fido.fido2.api.common.PublicKeyCredentialRequestOptions
 import com.google.android.gms.fido.fido2.api.common.PublicKeyCredentialUserEntity
 import com.squareup.wire.Instant
 import org.json.JSONObject
@@ -41,6 +42,13 @@ import org.microg.gms.fido.core.transport.Transport
 import org.microg.gms.fido.core.ui.AuthenticatorActivity.Companion.KEY_CREDENTIAL_ID
 
 private const val TAG = "PasswordAndPasskey"
+
+internal fun Database.getMatchingPasskeys(options: PublicKeyCredentialRequestOptions): List<CredentialUserInfo> {
+    val allowedIds = options.allowList.orEmpty().mapTo(mutableSetOf()) { it.id.encodeBase64Url() }
+    return getKnownRegistrationInfo(options.rpId)
+        .filter { it.transport == Transport.SCREEN_LOCK } // TODO: Also show known remote credentials?
+        .filter { allowedIds.isEmpty() || it.credential in allowedIds }
+}
 
 /**
  * Password and Passkey Credential Provider Service
@@ -83,9 +91,7 @@ open class PasswordAndPasskeyService : CredentialProviderService() {
     ): List<CredentialEntry> = runCatching {
         val options = JSONObject(option.requestJson).parsePublicKeyCredentialRequestOptions()
 
-        var entries = Database(this).getKnownRegistrationInfo(options.rpId)
-            .filter { it.transport == Transport.SCREEN_LOCK } // TODO: Also show known remote credentials?
-            .filter { info -> options.allowList.isNullOrEmpty() || options.allowList!!.any { it.id.encodeBase64Url() == info.credential } }
+        var entries = Database(this).getMatchingPasskeys(options)
             .also { Log.d(TAG, "Found ${it.size} credentials for rpId: ${options.rpId}") }
             .mapNotNull { credentialInfo ->
                 createSignInCredentialEntry(credentialInfo, option, !options.allowList.isNullOrEmpty())

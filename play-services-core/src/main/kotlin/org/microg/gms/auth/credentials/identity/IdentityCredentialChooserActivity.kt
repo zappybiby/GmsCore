@@ -6,34 +6,50 @@
 package org.microg.gms.auth.credentials.identity
 
 import android.content.Intent
+import android.os.Build.VERSION.SDK_INT
 import android.os.Bundle
 import android.os.Parcelable
 import android.util.Log
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.os.BundleCompat
+import androidx.core.os.bundleOf
+import androidx.credentials.Credential
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialResponse
 import androidx.credentials.PasswordCredential
 import androidx.credentials.PublicKeyCredential
+import androidx.credentials.exceptions.CreateCredentialException
 import androidx.credentials.exceptions.CreateCredentialNoCreateOptionException
 import androidx.credentials.exceptions.CreateCredentialUnknownException
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialUnknownException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
+import androidx.credentials.provider.PendingIntentHandler
+import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.auth.api.identity.BeginSignInRequest
 import com.google.android.gms.auth.api.identity.SignInCredential
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Status
 import com.google.android.gms.common.internal.safeparcel.SafeParcelableSerializer
 import com.google.android.gms.fido.Fido.FIDO2_KEY_CREDENTIAL_EXTRA
 import com.google.android.gms.fido.fido2.api.common.AuthenticatorErrorResponse
+import com.google.android.gms.fido.fido2.api.common.PublicKeyCredentialRequestOptions
 import com.google.android.gms.identitycredentials.CreateCredentialRequest
 import com.google.android.gms.identitycredentials.CredentialOption
 import com.google.android.gms.identitycredentials.GetCredentialRequest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.microg.gms.auth.AuthConstants
 import org.microg.gms.auth.credentials.buildAssistedSignInIntent
 import org.microg.gms.auth.credentials.buildFidoAuthenticateIntent
-import org.microg.gms.identitycredentials.EXTRA_CALLING_PACKAGE
-import org.microg.gms.identitycredentials.EXTRA_CREATE_REQUEST
-import org.microg.gms.identitycredentials.EXTRA_GET_REQUEST
 import org.microg.gms.auth.credentials.provider.GOOGLE_ID_ANDROIDX_AUTO_SELECT
 import org.microg.gms.auth.credentials.provider.GOOGLE_ID_BUNDLE_KEY_DISPLAY_NAME
 import org.microg.gms.auth.credentials.provider.GOOGLE_ID_BUNDLE_KEY_FAMILY_NAME
@@ -47,79 +63,159 @@ import org.microg.gms.auth.credentials.provider.GOOGLE_ID_SERVER_CLIENT_ID
 import org.microg.gms.auth.credentials.provider.GOOGLE_ID_SIWG_NONCE
 import org.microg.gms.auth.credentials.provider.GOOGLE_ID_SIWG_SERVER_CLIENT_ID
 import org.microg.gms.auth.credentials.provider.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import org.microg.gms.auth.credentials.provider.getMatchingPasskeys
 import org.microg.gms.auth.credentials.provider.parsePublicKeyCredentialCreationOptions
 import org.microg.gms.auth.credentials.provider.parsePublicKeyCredentialRequestOptions
 import org.microg.gms.auth.credentials.provider.toJson
+import org.microg.gms.auth.signin.AssistedSignInFragment
 import org.microg.gms.auth.signin.BEGIN_SIGN_IN_REQUEST
+import org.microg.gms.fido.core.Database
+import org.microg.gms.fido.core.transport.Transport
+import org.microg.gms.fido.core.transport.screenlock.ScreenLockTransportHandler
+import org.microg.gms.fido.core.ui.AuthenticatorActivity.Companion.KEY_PRESELECTED_TRANSPORT
+import org.microg.gms.fido.core.ui.AuthenticatorActivity.Companion.KEY_USER_CANCELED
 import org.microg.gms.fido.core.ui.AuthenticatorActivity.Companion.SOURCE_APP
 import org.microg.gms.fido.core.ui.AuthenticatorActivity.Companion.TYPE_REGISTER
 import org.microg.gms.fido.core.ui.AuthenticatorActivity.Companion.TYPE_SIGN
+import org.microg.gms.identitycredentials.EXTRA_CALLING_PACKAGE
+import org.microg.gms.identitycredentials.EXTRA_CREATE_REQUEST
+import org.microg.gms.identitycredentials.EXTRA_GET_REQUEST
+import com.google.android.gms.fido.fido2.api.common.PublicKeyCredential as FidoPublicKeyCredential
 
 private const val TAG = "IdentityCredChooser"
+private const val STANDARD_GOOGLE_ID_TOKEN_TYPE =
+    "com.google.android.libraries.identity.googleid.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL"
 
 class IdentityCredentialChooserActivity : AppCompatActivity() {
 
-    private var callingPackage: String = ""
+    private lateinit var clientPackageName: String
     private var isCreatePath = false
+    private var requestedGoogleIdType: String? = null
+    private var passkeyIntent: Intent? = null
+
+    private val googleSignInLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        handleSignInResult(result.resultCode, result.data)
+    }
+    private val passkeyLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        handleFidoResult(result.resultCode, result.data)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        callingPackage = intent.getStringExtra(EXTRA_CALLING_PACKAGE).orEmpty()
+        clientPackageName = intent.getStringExtra(EXTRA_CALLING_PACKAGE).orEmpty()
+        if (savedInstanceState != null) {
+            isCreatePath = savedInstanceState.getBoolean(STATE_IS_CREATE)
+            requestedGoogleIdType = savedInstanceState.getString(STATE_GOOGLE_ID_TYPE)
+            passkeyIntent = BundleCompat.getParcelable(savedInstanceState, STATE_PASSKEY_INTENT, Intent::class.java)
+            // Android will deliver the pending child activity's result to this instance.
+            if (isCreatePath || requestedGoogleIdType != null || passkeyIntent != null) return
+        }
+        lifecycleScope.launch { handleRequest() }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_IS_CREATE, isCreatePath)
+        outState.putString(STATE_GOOGLE_ID_TYPE, requestedGoogleIdType)
+        outState.putParcelable(STATE_PASSKEY_INTENT, passkeyIntent)
+    }
+
+    private suspend fun handleRequest() {
         runCatching {
-            val getReq: GetCredentialRequest? = readNestedParcelable(EXTRA_GET_REQUEST, GetCredentialRequest::class.java)
-            val createReq: CreateCredentialRequest? = readNestedParcelable(EXTRA_CREATE_REQUEST, CreateCredentialRequest::class.java)
+            val getRequest = readNestedParcelable(EXTRA_GET_REQUEST, GetCredentialRequest::class.java)
+            val createRequest = readNestedParcelable(EXTRA_CREATE_REQUEST, CreateCredentialRequest::class.java)
             when {
-                getReq != null -> {
-                    isCreatePath = false
-                    Log.d(TAG, "onCreate get pkg=$callingPackage options=${getReq.credentialOptions.size}")
-                    routeGet(getReq)
+                getRequest != null -> {
+                    Log.d(TAG, "onCreate get pkg=$clientPackageName options=${getRequest.credentialOptions.size}")
+                    routeGet(getRequest)
                 }
-                createReq != null -> {
+                createRequest != null -> {
                     isCreatePath = true
-                    Log.d(TAG, "onCreate create pkg=$callingPackage type=${createReq.type} origin=${createReq.origin}")
-                    routeCreate(createReq)
+                    Log.d(TAG, "onCreate create pkg=$clientPackageName type=${createRequest.type}")
+                    routeCreate(createRequest)
                 }
                 else -> finishWithGetException(GetCredentialUnknownException("Missing request payload"))
             }
         }.onFailure { e ->
-            Log.e(TAG, "onCreate parse failed", e)
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Credential request failed", e)
             if (isCreatePath) finishWithCreateException(CreateCredentialUnknownException(e.message ?: "Internal error"))
             else finishWithGetException(GetCredentialUnknownException(e.message ?: "Internal error"))
         }
     }
 
-    private fun routeGet(req: GetCredentialRequest) {
-        val option = req.credentialOptions.firstOrNull()
-            ?: return finishWithGetException(NoCredentialException("No credential options requested"))
-        when (option.type) {
-            PublicKeyCredential.TYPE_PUBLIC_KEY_CREDENTIAL -> startPasskeyGet(option)
-            TYPE_GOOGLE_ID_TOKEN_CREDENTIAL -> startGoogleSignIn(option)
-            PasswordCredential.TYPE_PASSWORD_CREDENTIAL ->
-                finishWithGetException(NoCredentialException("Password credentials are not stored"))
-            else -> finishWithGetException(NoCredentialException("Unsupported type: ${option.type}"))
+    private suspend fun routeGet(request: GetCredentialRequest) {
+        val options = request.credentialOptions
+        val preferImmediate = request.data.getBoolean(PREFER_IMMEDIATELY_AVAILABLE_CREDENTIALS)
+        // Direct clients can send Google's type or the custom type advertised by our system provider.
+        val googleOptions = options.filter {
+            it.type == STANDARD_GOOGLE_ID_TOKEN_TYPE || it.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+        }
+        val googleId = googleOptions.firstOrNull { !it.googleClientId.isNullOrBlank() }
+        var passkeyError: GetCredentialException? = null
+        for (option in options) {
+            if (option.type != PublicKeyCredential.TYPE_PUBLIC_KEY_CREDENTIAL) continue
+            try {
+                passkeyIntent = buildPasskeySignInIntent(option, preferImmediate)
+                break
+            } catch (e: GetCredentialException) {
+                // A missing or invalid passkey must not hide another option in the same request.
+                passkeyError = e
+            }
+        }
+        if (googleId != null) return startGoogleSignIn(googleId, preferImmediate)
+        passkeyIntent?.let { return passkeyLauncher.launch(it) }
+        passkeyError?.let { return finishWithGetException(it) }
+        if (googleOptions.isNotEmpty()) {
+            return finishWithGetException(NoCredentialException("GoogleIdToken option missing serverClientId"))
+        }
+
+        val message = when (val type = options.firstOrNull()?.type) {
+            null -> "No credential options requested"
+            PasswordCredential.TYPE_PASSWORD_CREDENTIAL -> "Password credentials are not stored"
+            else -> "Unsupported type: $type"
+        }
+        finishWithGetException(NoCredentialException(message))
+    }
+
+    private suspend fun buildPasskeySignInIntent(option: CredentialOption, preferImmediate: Boolean): Intent {
+        if (SDK_INT < 24) throw GetCredentialUnsupportedException("Passkeys require Android 7 or later")
+        val json = option.credentialRetrievalData?.getString(PUBKEY_REQ_JSON_KEY)
+            ?: throw NoCredentialException("Passkey request missing requestJson")
+        val options = try {
+            JSONObject(json).parsePublicKeyCredentialRequestOptions()
+        } catch (e: Exception) {
+            Log.e(TAG, "Passkey JSON parse failed", e)
+            throw GetCredentialUnknownException("Invalid passkey requestJson")
+        }
+        // A passkey on another device is usable even without a local registration.
+        if (preferImmediate && !hasImmediatelyAvailablePasskey(options)) {
+            throw NoCredentialException("No matching local passkey")
+        }
+        return buildFidoAuthenticateIntent(SOURCE_APP, options.serializeToBytes(), clientPackageName, TYPE_SIGN).apply {
+            if (preferImmediate) putExtra(KEY_PRESELECTED_TRANSPORT, Transport.SCREEN_LOCK.name)
         }
     }
 
+    @RequiresApi(24)
+    private suspend fun hasImmediatelyAvailablePasskey(options: PublicKeyCredentialRequestOptions): Boolean =
+        withContext(Dispatchers.IO) {
+            val activity = this@IdentityCredentialChooserActivity
+            val screenLock = ScreenLockTransportHandler(activity)
+            if (!screenLock.isSupported) return@withContext false
+            val matches = Database(activity).getMatchingPasskeys(options)
+            if (options.allowList.isNullOrEmpty()) {
+                matches.any { screenLock.shouldBeUsedInstantly(options, it.credential) }
+            } else {
+                matches.isNotEmpty() && screenLock.shouldBeUsedInstantly(options)
+            }
+        }
+
     private fun routeCreate(req: CreateCredentialRequest) {
-        Log.d(TAG, "routeCreate type=${req.type} pkg=$callingPackage")
         when (req.type) {
             PublicKeyCredential.TYPE_PUBLIC_KEY_CREDENTIAL -> startPasskeyCreate(req)
             else -> finishWithCreateException(CreateCredentialNoCreateOptionException("Unsupported create type: ${req.type}"))
         }
-    }
-
-    private fun startPasskeyGet(option: CredentialOption) {
-        val data = option.credentialRetrievalData
-        val requestJson = data?.getString(PUBKEY_REQ_JSON_KEY)
-            ?: return finishWithGetException(NoCredentialException("Passkey request missing requestJson"))
-        val pkOptions = runCatching {
-            JSONObject(requestJson).parsePublicKeyCredentialRequestOptions()
-        }.getOrElse {
-            Log.e(TAG, "Passkey JSON parse failed", it)
-            return finishWithGetException(GetCredentialUnknownException("Invalid passkey requestJson"))
-        }
-        val fidoIntent = buildFidoAuthenticateIntent(SOURCE_APP, pkOptions.serializeToBytes(), callingPackage, TYPE_SIGN)
-        startActivityForResult(fidoIntent, REQ_CODE_FIDO)
     }
 
     private fun startPasskeyCreate(req: CreateCredentialRequest) {
@@ -133,16 +229,19 @@ class IdentityCredentialChooserActivity : AppCompatActivity() {
             Log.e(TAG, "Passkey create JSON parse failed", it)
             return finishWithCreateException(CreateCredentialUnknownException("Invalid passkey requestJson"))
         }
-        val fidoIntent = buildFidoAuthenticateIntent(SOURCE_APP, pkOptions.serializeToBytes(), callingPackage, TYPE_REGISTER)
-        startActivityForResult(fidoIntent, REQ_CODE_FIDO)
+        val fidoIntent = buildFidoAuthenticateIntent(SOURCE_APP, pkOptions.serializeToBytes(), clientPackageName, TYPE_REGISTER)
+        passkeyLauncher.launch(fidoIntent)
     }
 
-    private fun startGoogleSignIn(option: CredentialOption) {
-        val data = option.credentialRetrievalData ?: Bundle()
-        val serverClientId = (data.getString(GOOGLE_ID_SERVER_CLIENT_ID) ?: data.getString(GOOGLE_ID_SIWG_SERVER_CLIENT_ID)).orEmpty()
-        if (serverClientId.isBlank()) {
-            return finishWithGetException(NoCredentialException("GoogleIdToken option missing serverClientId"))
+    private val CredentialOption.googleClientId: String?
+        get() = credentialRetrievalData?.let {
+            it.getString(GOOGLE_ID_SERVER_CLIENT_ID) ?: it.getString(GOOGLE_ID_SIWG_SERVER_CLIENT_ID)
         }
+
+    private fun startGoogleSignIn(option: CredentialOption, preferImmediate: Boolean) {
+        requestedGoogleIdType = option.type
+        val data = requireNotNull(option.credentialRetrievalData)
+        val serverClientId = requireNotNull(option.googleClientId)
         val nonce = data.getString(GOOGLE_ID_NONCE) ?: data.getString(GOOGLE_ID_SIWG_NONCE)
         val filterByAuthorized = data.getBoolean(GOOGLE_ID_FILTER_BY_AUTHORIZED_ACCOUNTS, false)
         val autoSelect = data.getBoolean(GOOGLE_ID_ANDROIDX_AUTO_SELECT, false)
@@ -156,10 +255,11 @@ class IdentityCredentialChooserActivity : AppCompatActivity() {
                     .apply { nonce?.let { setNonce(it) } }
                     .build()
             )
-            .setAutoSelectEnabled(autoSelect)
+            .setAutoSelectEnabled(autoSelect && passkeyIntent == null)
+            .setPreferImmediatelyAvailableCredentials(preferImmediate)
             .build()
 
-        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+        val googleSignInOptions = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
             .requestIdToken(serverClientId)
             .build()
@@ -167,42 +267,35 @@ class IdentityCredentialChooserActivity : AppCompatActivity() {
         val signInIntent = buildAssistedSignInIntent(
             requestExtraKey = BEGIN_SIGN_IN_REQUEST,
             serializedRequest = SafeParcelableSerializer.serializeToBytes(signInRequest),
-            googleSignInOptions = gso,
-            callingPackage = callingPackage
-        )
-        startActivityForResult(signInIntent, REQ_CODE_SIGN_IN)
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        Log.d(TAG, "onActivityResult: requestCode: $requestCode resultCode: $resultCode")
-        when (requestCode) {
-            REQ_CODE_FIDO -> handleFidoResult(resultCode, data)
-            REQ_CODE_SIGN_IN -> handleSignInResult(resultCode, data)
-            else -> finishWithGetException(GetCredentialUnknownException("Unexpected requestCode=$requestCode"))
+            googleSignInOptions = googleSignInOptions,
+            callingPackage = clientPackageName
+        ).apply {
+            putExtra(AssistedSignInFragment.EXTRA_FROM_CREDENTIAL_MANAGER, true)
+            putExtra(AssistedSignInFragment.EXTRA_OFFER_PASSKEY, passkeyIntent != null)
         }
+        googleSignInLauncher.launch(signInIntent)
     }
 
     private fun handleFidoResult(resultCode: Int, data: Intent?) {
-        Log.d(TAG, "handleFidoResult: data: $data")
-        if (resultCode != RESULT_OK || data == null) {
-            return if (isCreatePath) finishWithCreateException(CreateCredentialUnknownException("Passkey flow canceled"))
-            else finishWithGetException(GetCredentialCancellationException("Passkey flow canceled"))
+        if (isCreatePath && (resultCode != RESULT_OK || data == null)) {
+            return finishWithCreateException(CreateCredentialUnknownException("Passkey flow canceled"))
+        }
+        if (!isCreatePath && (resultCode == RESULT_CANCELED || data?.getBooleanExtra(KEY_USER_CANCELED, false) == true)) {
+            return finishWithGetException(GetCredentialCancellationException("Passkey flow canceled"))
         }
         runCatching {
-            val credentialBytes = data.getByteArrayExtra(FIDO2_KEY_CREDENTIAL_EXTRA)
+            val credentialBytes = data?.getByteArrayExtra(FIDO2_KEY_CREDENTIAL_EXTRA)
                 ?: throw IllegalStateException("FIDO returned no credential")
-            val publicKeyCredential = com.google.android.gms.fido.fido2.api.common.PublicKeyCredential
-                .deserializeFromBytes(credentialBytes)
+            val publicKeyCredential = FidoPublicKeyCredential.deserializeFromBytes(credentialBytes)
             (publicKeyCredential.response as? AuthenticatorErrorResponse)?.let { err ->
                 throw IllegalStateException(err.errorMessage ?: err.errorCode.toString())
             }
             val json = publicKeyCredential.toJson()
-            val credData = Bundle().apply {
-                putString(if (isCreatePath) PUBKEY_RES_REG_JSON_KEY else PUBKEY_RES_AUTH_JSON_KEY, json)
+            if (isCreatePath) {
+                finishWithCreateResponse(json)
+            } else {
+                finishWithCredential(PublicKeyCredential(json))
             }
-            Log.d(TAG, "handleFidoResult: $credData")
-            finishWithCredential(PublicKeyCredential.TYPE_PUBLIC_KEY_CREDENTIAL, credData)
         }.onFailure { e ->
             Log.e(TAG, "handleFidoResult failed", e)
             val msg = e.message ?: "FIDO result error"
@@ -212,58 +305,87 @@ class IdentityCredentialChooserActivity : AppCompatActivity() {
     }
 
     private fun handleSignInResult(resultCode: Int, data: Intent?) {
-        if (resultCode != RESULT_OK || data == null) {
-            return finishWithGetException(GetCredentialCancellationException("Sign-in canceled"))
-        }
         runCatching {
-            val bytes = data.getByteArrayExtra(AuthConstants.SIGN_IN_CREDENTIAL)
+            if (resultCode == AssistedSignInFragment.RESULT_USE_PASSKEY) {
+                return passkeyLauncher.launch(checkNotNull(passkeyIntent))
+            }
+            if (resultCode != RESULT_OK) {
+                val status = data?.getByteArrayExtra(AuthConstants.STATUS)?.let {
+                    SafeParcelableSerializer.deserializeFromBytes(it, Status.CREATOR)
+                }
+                val exception = when (status?.statusCode) {
+                    CommonStatusCodes.SIGN_IN_REQUIRED -> NoCredentialException(status.statusMessage)
+                    CommonStatusCodes.CANCELED, null -> GetCredentialCancellationException("Sign-in canceled")
+                    else -> GetCredentialUnknownException(status.statusMessage ?: "Google sign-in failed")
+                }
+                return finishWithGetException(exception)
+            }
+            val bytes = data?.getByteArrayExtra(AuthConstants.SIGN_IN_CREDENTIAL)
                 ?: throw IllegalStateException("Sign-in result missing credential")
             val credential = SafeParcelableSerializer.deserializeFromBytes(bytes, SignInCredential.CREATOR)
-            val credData = Bundle().apply {
+            val idToken = credential.googleIdToken
+            check(!idToken.isNullOrBlank()) { "Sign-in result missing Google ID token" }
+            val credentialData = Bundle().apply {
                 putString(GOOGLE_ID_BUNDLE_KEY_ID, credential.id)
-                credential.googleIdToken?.let { putString(GOOGLE_ID_BUNDLE_KEY_ID_TOKEN, it) }
+                putString(GOOGLE_ID_BUNDLE_KEY_ID_TOKEN, idToken)
                 credential.displayName?.let { putString(GOOGLE_ID_BUNDLE_KEY_DISPLAY_NAME, it) }
                 credential.givenName?.let { putString(GOOGLE_ID_BUNDLE_KEY_GIVEN_NAME, it) }
                 credential.familyName?.let { putString(GOOGLE_ID_BUNDLE_KEY_FAMILY_NAME, it) }
-                credential.profilePictureUri?.let { putString(GOOGLE_ID_BUNDLE_KEY_PROFILE_PICTURE_URI, it.toString()) }
+                credential.profilePictureUri?.let { putParcelable(GOOGLE_ID_BUNDLE_KEY_PROFILE_PICTURE_URI, it) }
             }
-            finishWithCredential(TYPE_GOOGLE_ID_TOKEN_CREDENTIAL, credData)
+            finishWithCredential(CustomCredential(checkNotNull(requestedGoogleIdType), credentialData))
         }.onFailure { e ->
             Log.e(TAG, "handleSignInResult failed", e)
             finishWithGetException(GetCredentialUnknownException(e.message ?: "Sign-in result error"))
         }
     }
 
-    private fun finishWithCredential(type: String, credentialData: Bundle) {
-        val responseBundle = Bundle().apply {
-            if (isCreatePath) {
-                putString(PROVIDER_EXTRA_CREATE_RESPONSE_TYPE, type)
-                putBundle(PROVIDER_EXTRA_CREATE_REQUEST_DATA, credentialData)
-            } else {
-                putString(PROVIDER_EXTRA_CREDENTIAL_TYPE, type)
-                putBundle(PROVIDER_EXTRA_CREDENTIAL_DATA, credentialData)
-            }
+    // AndroidX Credentials 1.2.0 requires API 34 for PendingIntentHandler.
+    // Clients on Android 13 and below read the same extras as bundles.
+    private fun finishWithCredential(credential: Credential) {
+        val result = Intent()
+        if (SDK_INT >= 34) {
+            PendingIntentHandler.setGetCredentialResponse(result, GetCredentialResponse(credential))
+        } else {
+            val data = bundleOf(
+                PROVIDER_EXTRA_CREDENTIAL_TYPE to credential.type,
+                PROVIDER_EXTRA_CREDENTIAL_DATA to credential.data
+            )
+            result.putExtra(EXTRA_GET_RESPONSE_BUNDLE, data)
         }
-        val extraKey = if (isCreatePath) EXTRA_CREATE_RESPONSE_BUNDLE else EXTRA_GET_RESPONSE_BUNDLE
-        Log.d(TAG, "finishWithCredential: extraKey: $extraKey responseBundle: $responseBundle")
-        setResult(RESULT_OK, Intent().putExtra(extraKey, responseBundle))
-        finish()
+        finishWithResult(result)
     }
 
-    private fun finishWithGetException(e: androidx.credentials.exceptions.GetCredentialException) {
-        finishWithExceptionBundle(EXTRA_GET_EXCEPTION_BUNDLE, e.type, e.message ?: e.javaClass.simpleName)
+    private fun finishWithCreateResponse(json: String) {
+        val data = bundleOf(
+            PROVIDER_EXTRA_CREATE_RESPONSE_TYPE to PublicKeyCredential.TYPE_PUBLIC_KEY_CREDENTIAL,
+            PROVIDER_EXTRA_CREATE_REQUEST_DATA to bundleOf(PUBKEY_RES_REG_JSON_KEY to json)
+        )
+        finishWithResult(Intent().putExtra(EXTRA_CREATE_RESPONSE_BUNDLE, data))
     }
 
-    private fun finishWithCreateException(e: androidx.credentials.exceptions.CreateCredentialException) {
+    private fun finishWithGetException(e: GetCredentialException) {
+        if (SDK_INT >= 34) {
+            finishWithResult(Intent().also { PendingIntentHandler.setGetCredentialException(it, e) })
+        } else {
+            finishWithExceptionBundle(EXTRA_GET_EXCEPTION_BUNDLE, e.type, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun finishWithCreateException(e: CreateCredentialException) {
         finishWithExceptionBundle(EXTRA_CREATE_EXCEPTION_BUNDLE, e.type, e.message ?: e.javaClass.simpleName)
     }
 
     private fun finishWithExceptionBundle(extraKey: String, type: String, message: String) {
-        val bundle = Bundle().apply {
-            putString(PROVIDER_EXTRA_EXCEPTION_TYPE, type)
-            putString(PROVIDER_EXTRA_EXCEPTION_MESSAGE, message)
-        }
-        setResult(RESULT_OK, Intent().putExtra(extraKey, bundle))
+        val bundle = bundleOf(
+            PROVIDER_EXTRA_EXCEPTION_TYPE to type,
+            PROVIDER_EXTRA_EXCEPTION_MESSAGE to message
+        )
+        finishWithResult(Intent().putExtra(extraKey, bundle))
+    }
+
+    private fun finishWithResult(result: Intent) {
+        setResult(RESULT_OK, result)
         finish()
     }
 
@@ -274,8 +396,11 @@ class IdentityCredentialChooserActivity : AppCompatActivity() {
         }
 
     companion object {
-        private const val REQ_CODE_FIDO = 0x1001
-        private const val REQ_CODE_SIGN_IN = 0x1002
+        private const val STATE_IS_CREATE = "isCreate"
+        private const val STATE_GOOGLE_ID_TYPE = "googleIdType"
+        private const val STATE_PASSKEY_INTENT = "passkeyIntent"
+        private const val PREFER_IMMEDIATELY_AVAILABLE_CREDENTIALS =
+            "androidx.credentials.BUNDLE_KEY_PREFER_IMMEDIATELY_AVAILABLE_CREDENTIALS"
 
         private const val EXTRA_GET_RESPONSE_BUNDLE = "android.service.credentials.extra.GET_CREDENTIAL_RESPONSE"
         private const val EXTRA_GET_EXCEPTION_BUNDLE = "android.service.credentials.extra.GET_CREDENTIAL_EXCEPTION"
@@ -289,7 +414,6 @@ class IdentityCredentialChooserActivity : AppCompatActivity() {
         private const val PROVIDER_EXTRA_EXCEPTION_MESSAGE = "androidx.credentials.provider.extra.CREATE_CREDENTIAL_EXCEPTION_MESSAGE"
 
         private const val PUBKEY_REQ_JSON_KEY = "androidx.credentials.BUNDLE_KEY_REQUEST_JSON"
-        private const val PUBKEY_RES_AUTH_JSON_KEY = "androidx.credentials.BUNDLE_KEY_AUTHENTICATION_RESPONSE_JSON"
         private const val PUBKEY_RES_REG_JSON_KEY = "androidx.credentials.BUNDLE_KEY_REGISTRATION_RESPONSE_JSON"
     }
 }
