@@ -150,8 +150,8 @@ class AssistedSignInFragment : BottomSheetDialogFragment() {
     }
 
     private suspend fun showAccounts(accounts: Array<Account>, authorizedOnly: Boolean) {
-        // Apps can request returning users as soon as the login screen opens.
-        // Don't draw the activity or account sheet until there is an account to offer.
+        // Some apps check for a returning user before anyone taps Sign in.
+        // If we show the account picker before we find a match, it can flash and disappear.
         val windows = if (fromCredentialManager && authorizedOnly && passkeyButton == null) {
             listOfNotNull(activity?.window, dialog?.window)
         } else {
@@ -165,7 +165,8 @@ class AssistedSignInFragment : BottomSheetDialogFragment() {
             windows.forEach { it.decorView.viewTreeObserver.removeOnPreDrawListener(waitForAccounts) }
         }
         accountOptions = if (authorizedOnly) checkedAccounts.filter { it.isAuthorized == true } else checkedAccounts
-        // One Tap treats a canceled activity as a user cancellation. Keep its account picker fallback.
+        // One Tap lets the user pick an account even if none have signed in to this app before.
+        // Closing the picker here would tell the app the user canceled.
         if (!fromCredentialManager && accountOptions.isEmpty()) accountOptions = checkedAccounts
         val available = accountOptions.filter { it.isAuthorized != null }
         if (fromCredentialManager && available.isEmpty()) {

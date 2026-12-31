@@ -337,7 +337,8 @@ class AuthenticatorActivity : AppCompatActivity(), TransportHandlerCallback {
         val response: AuthenticatorResponse = publicKeyCredential.response
         if (response is AuthenticatorErrorResponse) {
             intent.putExtra(FIDO2_KEY_ERROR_EXTRA, response.serializeToBytes())
-            // NOT_ALLOWED_ERR also covers failed validation. Keep that FIDO response intact for other callers.
+            // We also return NOT_ALLOWED_ERR if the app can't use passkeys for this site.
+            // This flag tells Credential Manager when the user actually canceled.
             if (userCanceled) intent.putExtra(KEY_USER_CANCELED, true)
         } else {
             intent.putExtra(FIDO2_KEY_RESPONSE_EXTRA, response.serializeToBytes())

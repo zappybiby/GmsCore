@@ -107,7 +107,8 @@ class IdentityCredentialChooserActivity : AppCompatActivity() {
             isCreatePath = savedInstanceState.getBoolean(STATE_IS_CREATE)
             requestedGoogleIdType = savedInstanceState.getString(STATE_GOOGLE_ID_TYPE)
             passkeyIntent = BundleCompat.getParcelable(savedInstanceState, STATE_PASSKEY_INTENT, Intent::class.java)
-            // Android will deliver the pending child activity's result to this instance.
+            // If the user rotates the phone, Android still sends us the result from the first prompt.
+            // Don't open a second one.
             if (isCreatePath || requestedGoogleIdType != null || passkeyIntent != null) return
         }
         lifecycleScope.launch { handleRequest() }
@@ -147,7 +148,8 @@ class IdentityCredentialChooserActivity : AppCompatActivity() {
     private suspend fun routeGet(request: GetCredentialRequest) {
         val options = request.credentialOptions
         val preferImmediate = request.data.getBoolean(PREFER_IMMEDIATELY_AVAILABLE_CREDENTIALS)
-        // Direct clients can send Google's type or the custom type advertised by our system provider.
+        // An app can list a password before Google sign-in, so check the whole list.
+        // Google and Morphe use different names for the same sign-in option.
         val googleOptions = options.filter {
             it.type == STANDARD_GOOGLE_ID_TOKEN_TYPE || it.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
         }
@@ -159,7 +161,7 @@ class IdentityCredentialChooserActivity : AppCompatActivity() {
                 passkeyIntent = buildPasskeySignInIntent(option, preferImmediate)
                 break
             } catch (e: GetCredentialException) {
-                // A missing or invalid passkey must not hide another option in the same request.
+                // Save this error in case we can't offer another passkey or Google sign-in.
                 passkeyError = e
             }
         }
@@ -188,7 +190,8 @@ class IdentityCredentialChooserActivity : AppCompatActivity() {
             Log.e(TAG, "Passkey JSON parse failed", e)
             throw GetCredentialUnknownException("Invalid passkey requestJson")
         }
-        // A passkey on another device is usable even without a local registration.
+        // Only require a passkey on this device if the app asks for one it can use right away.
+        // Otherwise, the user can use a passkey from another device.
         if (preferImmediate && !hasImmediatelyAvailablePasskey(options)) {
             throw NoCredentialException("No matching local passkey")
         }
@@ -340,8 +343,8 @@ class IdentityCredentialChooserActivity : AppCompatActivity() {
         }
     }
 
-    // AndroidX Credentials 1.2.0 requires API 34 for PendingIntentHandler.
-    // Clients on Android 13 and below read the same extras as bundles.
+    // On Android 13 and earlier, the app expects the sign-in result in a Bundle.
+    // On Android 14 and later, sending the same Bundle makes the app think we never replied.
     private fun finishWithCredential(credential: Credential) {
         val result = Intent()
         if (SDK_INT >= 34) {
